@@ -250,6 +250,11 @@ def test_a_file_can_be_viewed_and_downloaded(client, signed_in):
     assert "attachment" in downloaded.headers["Content-Disposition"]
     assert page.headers["Content-Security-Policy"] == "sandbox allow-scripts"
     assert client.get("/api/files/nope.txt").status_code == 404
+    # A file response holds its file open until closed, and Windows won't
+    # delete an open file (the next test's fixture would fail).
+    viewed.close()
+    downloaded.close()
+    page.close()
 
 
 def test_renaming_keeps_tags_and_folder_and_the_extension(client, token, signed_in):
