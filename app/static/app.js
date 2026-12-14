@@ -42,16 +42,12 @@ const stepsEl = document.getElementById("steps");
 const messagesEl = document.getElementById("messages");
 const attachHint = document.getElementById("attach-hint");
 const fileInput = document.getElementById("file-input");
-const dropzone = document.getElementById("dropzone");
 const uploadStatus = document.getElementById("upload-status");
 const fileList = document.getElementById("file-list");
 const attachAllBtn = document.getElementById("attach-all");
 const attachmentBadgeEl = document.getElementById("attachment-count-badge");
-const attachmentChipsEl = document.getElementById("attachment-chips");
 const attachmentsEmptyEl = document.getElementById("attachments-empty");
-const attachmentsLockedNote = document.getElementById("attachments-locked-note");
 const attachmentsChooseBtn = document.getElementById("attachments-choose");
-const uploadHintEl = document.getElementById("upload-hint");
 const fileSearchEl = document.getElementById("file-search");
 const fileSortEl = document.getElementById("file-sort");
 const fileCountEl = document.getElementById("file-count");
@@ -252,7 +248,7 @@ function parseSegments(text) {
   return segs;
 }
 
-const SEG_LABELS = { execute: "code", observation: "output", solution: "answer" };
+const SEG_LABELS = { thought: "Thinking", execute: "Code", observation: "Output", solution: "Answer" };
 
 // What the agent is doing next, inferred from the segment it just emitted.
 const PHASE_LABELS = {
@@ -355,14 +351,14 @@ let currentRunPrompt = "";
 // words, after a blank line. Text that follows a note without opening a new
 // one (a lab context's own paragraphs, say) belongs to that note.
 const HARNESS_NOTES = [
-  { label: "files", opening: "The user attached " },
-  { label: "chat history", opening: "This request continues an earlier conversation" },
-  { label: "lab context", opening: "This lab's saved context follows" },
-  { label: "leads board", opening: "The lab's leads board records" },
-  { label: "run hints", opening: "(Execution note:" },
-  { label: "asking the user", opening: "If the task can't be done without something only the user knows" },
-  { label: "output folder", opening: "Save any output files you generate" },
-  { label: "earlier attempt", opening: "An earlier attempt answered:" },
+  { label: "Files", opening: "The user attached " },
+  { label: "Chat history", opening: "This request continues an earlier conversation" },
+  { label: "Lab context", opening: "This lab's saved context follows" },
+  { label: "Findings board", opening: "The lab's findings board records" },
+  { label: "Run hints", opening: "(Execution note:" },
+  { label: "Asking the user", opening: "If the task can't be done without something only the user knows" },
+  { label: "Output folder", opening: "Save any output files you generate" },
+  { label: "Earlier attempt", opening: "An earlier attempt answered:" },
 ];
 
 function harnessLabelFor(paragraph) {
@@ -377,7 +373,7 @@ function harnessLabelFor(paragraph) {
 // agent's brief, say) is all harness: it has none of the user's words up front.
 function splitHumanMessage(body) {
   if (!currentRunPrompt || !body.startsWith(currentRunPrompt)) {
-    return { userText: "", notes: [{ label: "instructions", text: body }] };
+    return { userText: "", notes: [{ label: "Instructions", text: body }] };
   }
   const userParagraphs = [];
   const notes = [];
@@ -441,13 +437,18 @@ function buildContextBlock(className, labelText, text, maxChars, maxLines) {
 // each note under a "harness" label.
 function fillContextCard(ln, sender, body, ts) {
   ln.className = "ln context";
-  let title = "context";
+  let title = "Context";
   let parts = splitHumanMessage(body);
-  if (sender === "System") {
-    title = "system prompt";
-    parts = { userText: "", notes: [{ label: "instructions", text: body }] };
+  if (sender === "Prompt") {
+    // A run's start: what the user asked, which opens a new run.
+    title = "User prompt";
+    if (!parts.userText) parts = { userText: body, notes: [] };
+    ln.classList.add("run-prompt");
+  } else if (sender === "System") {
+    title = "System prompt";
+    parts = { userText: "", notes: [{ label: "Instructions", text: body }] };
   } else if (!parts.userText) {
-    title = "brief";
+    title = "Brief";
   }
 
   const head = document.createElement("button");
@@ -493,7 +494,7 @@ function fillContextCard(ln, sender, body, ts) {
   ln.append(head, contents);
 }
 
-function traceLine(kind, text, ts) {
+function traceLine(kind, text, ts, address = null) {
   // Replayed history stores the app's notices as "trace" like the agent's
   // messages; one without a banner isn't the agent's.
   let sender = null;
@@ -512,23 +513,20 @@ function traceLine(kind, text, ts) {
   if (kind === "run_start") {
     currentRunPrompt = cleaned.replace(/\n{3,}/g, "\n\n").trim();
   }
-  if (kind === "run_start" || kind === "run_end") {
-    // Run boundary divider: play icon at start, outcome icon at end.
+  if (kind === "run_start") {
+    // The run opens with what the user asked, as a card like the others.
+    fillContextCard(ln, "Prompt", currentRunPrompt, ts);
+  } else if (kind === "run_end") {
+    // Run boundary: the outcome's icon.
     const icons = { done: "square", failed: "xmark", stopped: "ban" };
     const outcome = kind === "run_end" ? cleaned.split(" ", 1)[0] : null;
     if (outcome) ln.classList.add(outcome);
     const icon = document.createElement("span");
     icon.className = "run-icon";
-    icon.appendChild(faIcon(kind === "run_start" ? "play" : icons[outcome] || "square"));
+    icon.appendChild(faIcon(icons[outcome] || "square"));
     const label = document.createElement("span");
     label.className = "run-label";
-    // The run's prompt carries the note about attached files after the user's
-    // words; the divider only needs the first line of what they wrote.
-    const runTitle = firstLineOf(cleaned);
-    label.textContent =
-      kind === "run_start"
-        ? `run — "${runTitle.length > 80 ? runTitle.slice(0, 80) + "…" : runTitle}"`
-        : `run ${cleaned}`;
+    label.textContent = `run ${cleaned}`;
     ln.append(icon, label);
     if (ts) {
       const time = document.createElement("span");
@@ -557,9 +555,16 @@ function traceLine(kind, text, ts) {
     // step count and the time the step arrived.
     const head = document.createElement("div");
     head.className = "ln-head";
-    const stepN = document.createElement("span");
-    stepN.className = "step-n";
-    stepN.textContent = `step ${stepsEl.querySelectorAll(".ln.agent").length + 1}`;
+    // Numbered by its address (7.4: round 7, step 4) when the chat saved it,
+    // the same number as the chat's margin; a count when it wasn't saved.
+    let stepN;
+    if (address) {
+      stepN = buildAddressTag("step-n", address, null);
+    } else {
+      stepN = document.createElement("span");
+      stepN.className = "step-n";
+      stepN.textContent = `Step ${stepsEl.querySelectorAll(".ln.agent").length + 1}`;
+    }
     head.appendChild(stepN);
     if (ts) {
       const time = document.createElement("span");
@@ -621,6 +626,15 @@ function traceLine(kind, text, ts) {
     }
     if (!ln.querySelector(".seg")) return; // header alone isn't worth a line
   }
+  if (address) ln.dataset.address = address;
+  // Other lines end with their address, after the time; an agent step
+  // already has it as its heading.
+  if (address && kind !== "agent") {
+    const addr = buildAddressTag("addr", address, null);
+    const time = ln.querySelector(".ts");
+    if (time) time.after(addr);
+    else ln.appendChild(addr);
+  }
   // Follow the tail only if the user is already at (or near) the bottom;
   // if they've scrolled up to read something, don't yank them back down —
   // offer the "new output" pill instead.
@@ -648,6 +662,7 @@ document.querySelectorAll(".trace-tabs button[data-trace-filter]").forEach((btn)
     btn.classList.add("active");
     traceEl.classList.toggle("filter-errors", btn.dataset.traceFilter === "errors");
     stepsEl.scrollTop = stepsEl.scrollHeight;
+    if (traceEl.classList.contains("plain")) refreshPlainTrace();
   });
 });
 
@@ -658,9 +673,14 @@ copyTraceBtn.addEventListener("click", async () => {
   // contribute to innerText, no need to duplicate the filter logic here.
   // The folded context rows are hidden, so open them for the read: a copied
   // trace should still show what the agent was given.
-  traceEl.classList.add("copying");
-  const traceText = stepsEl.innerText;
-  traceEl.classList.remove("copying");
+  let traceText;
+  if (traceEl.classList.contains("plain")) {
+    traceText = plainStepsEl.textContent;
+  } else {
+    traceEl.classList.add("copying");
+    traceText = stepsEl.innerText;
+    traceEl.classList.remove("copying");
+  }
   await copyToClipboard(traceText);
   copyTraceBtn.classList.add("copied");
   copyTraceBtn.replaceChildren(faIcon("check"), document.createTextNode(" copied"));
@@ -669,6 +689,50 @@ copyTraceBtn.addEventListener("click", async () => {
     copyTraceBtn.replaceChildren(faIcon("copy"), document.createTextNode(" copy"));
   }, 1200);
 });
+// Plain text shows the same trace without colours or folding, ready to read
+// or select. It follows the live trace while it's on.
+const plainTraceBtn = document.getElementById("plain-trace");
+const plainStepsEl = document.getElementById("steps-plain");
+
+function refreshPlainTrace() {
+  const wasAtBottom =
+    plainStepsEl.scrollHeight - plainStepsEl.scrollTop - plainStepsEl.clientHeight < 60;
+  // #steps is hidden in plain mode, and hidden elements give no innerText,
+  // so show it for the read the same way the copy button opens folded rows.
+  traceEl.classList.remove("plain");
+  traceEl.classList.add("copying");
+  const traceText = stepsEl.innerText;
+  traceEl.classList.remove("copying");
+  traceEl.classList.add("plain");
+  plainStepsEl.textContent = traceText;
+  if (wasAtBottom) {
+    plainStepsEl.scrollTop = plainStepsEl.scrollHeight;
+  }
+}
+
+const plainTraceObserver = new MutationObserver(() => refreshPlainTrace());
+
+function setPlainTrace(on) {
+  traceEl.classList.toggle("plain", on);
+  plainTraceBtn.setAttribute("aria-pressed", String(on));
+  if (on) {
+    refreshPlainTrace();
+    plainStepsEl.scrollTop = plainStepsEl.scrollHeight;
+    plainTraceObserver.observe(stepsEl, { childList: true, subtree: true, characterData: true });
+  } else {
+    plainTraceObserver.disconnect();
+    plainStepsEl.textContent = "";
+  }
+  try {
+    localStorage.setItem("plainTrace", on ? "1" : "0");
+  } catch {}
+}
+
+plainTraceBtn.addEventListener("click", () => setPlainTrace(!traceEl.classList.contains("plain")));
+try {
+  if (localStorage.getItem("plainTrace") === "1") setPlainTrace(true);
+} catch {}
+
 function traceEnd() {
   traceEl.classList.remove("running");
   traceLive.remove();
@@ -722,6 +786,10 @@ function openSidebar() {
 }
 function closeSidebar() {
   closeChatMenu();
+  if (chatSearchEl.value) {
+    chatSearchEl.value = "";
+    applyChatFilter();
+  }
   sidebar.classList.remove("open");
   backdrop.classList.remove("show");
   // Back to where the user was, unless closing already moved focus somewhere new.
@@ -738,11 +806,9 @@ document.getElementById("close-sidebar").addEventListener("click", closeSidebar)
 // ---- sidebar resize (width remembered across reloads) ----
 const SIDEBAR_WIDTH_KEY = "sidebarWidth";
 const SIDEBAR_MIN = 240;
-const SIDEBAR_MAX = 640;
+const SIDEBAR_MAX = 480;
 function setSidebarWidth(px) {
-  // The default width is half the window, so dragging must be able to reach it.
-  const largest = Math.max(SIDEBAR_MAX, window.innerWidth / 2);
-  const clamped = Math.min(largest, Math.max(SIDEBAR_MIN, px));
+  const clamped = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, px));
   document.documentElement.style.setProperty("--sidebar-w", clamped + "px");
   return clamped;
 }
@@ -806,6 +872,10 @@ document.addEventListener("keydown", (e) => {
   const hasModifier = e.metaKey || e.altKey || e.ctrlKey;
   if (sidebar.classList.contains("open") && !isTyping && !hasModifier && !e.repeat) {
     if (e.key === "n" || e.key === "N") newChatBtn.click();
+    if (e.key === "/") {
+      e.preventDefault();
+      chatSearchEl.focus();
+    }
     if (/^[1-9]$/.test(e.key)) {
       const chatId = chatShortcutIds[Number(e.key) - 1];
       if (chatId) selectChat(chatId);
@@ -816,6 +886,60 @@ document.addEventListener("keydown", (e) => {
 // ---- chat list ----
 const CHAT_SHORTCUT_COUNT = 9;
 let chatShortcutIds = [];
+const chatSearchEl = document.getElementById("chat-search");
+
+// Hides the rows whose title doesn't match the search, and any date group left
+// empty. The number keys then open the visible rows, top to bottom.
+function applyChatFilter() {
+  const query = chatSearchEl.value.trim().toLowerCase();
+  chatShortcutIds = [];
+  chatListEl.querySelector(".no-matches")?.remove();
+  let groupHeading = null;
+  let groupHasVisibleRow = false;
+  let visibleCount = 0;
+  for (const li of chatListEl.children) {
+    if (li.classList.contains("chat-group")) {
+      if (groupHeading) groupHeading.hidden = !groupHasVisibleRow;
+      groupHeading = li;
+      groupHasVisibleRow = false;
+      continue;
+    }
+    if (!li.dataset.chatId) continue;
+    const title = li.querySelector(".chat-title")?.textContent.toLowerCase() || "";
+    const matches = title.includes(query);
+    li.hidden = !matches;
+    if (!matches) continue;
+    groupHasVisibleRow = true;
+    visibleCount += 1;
+    if (chatShortcutIds.length < CHAT_SHORTCUT_COUNT) {
+      chatShortcutIds.push(li.dataset.chatId);
+      li.title = `Press ${chatShortcutIds.length} to open`;
+    } else {
+      li.removeAttribute("title");
+    }
+  }
+  if (groupHeading) groupHeading.hidden = !groupHasVisibleRow;
+  if (query && visibleCount === 0) {
+    const empty = document.createElement("li");
+    empty.className = "empty no-matches";
+    empty.textContent = "No chats match.";
+    chatListEl.appendChild(empty);
+  }
+}
+
+chatSearchEl.addEventListener("input", applyChatFilter);
+chatSearchEl.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    // First Esc clears the search, the next one leaves the box.
+    if (chatSearchEl.value) {
+      chatSearchEl.value = "";
+      applyChatFilter();
+    } else {
+      chatSearchEl.blur();
+    }
+  }
+  if (e.key === "Enter" && chatShortcutIds.length > 0) selectChat(chatShortcutIds[0]);
+});
 
 async function refreshChats() {
   try {
@@ -830,9 +954,17 @@ async function refreshChats() {
       chatListEl.innerHTML = '<li class="empty">No chats yet</li>';
       return;
     }
-    let currentGroup = null;
+    // Pinned chats come first under their own heading; the rest keep their date groups.
+    const pinnedChats = [];
+    const otherChats = [];
     for (const chat of chats) {
-      const group = chatDateGroup(chat.updated);
+      if (chat.pinned) pinnedChats.push(chat);
+      else otherChats.push(chat);
+    }
+    const orderedChats = pinnedChats.concat(otherChats);
+    let currentGroup = null;
+    for (const chat of orderedChats) {
+      const group = chat.pinned ? "Pinned" : chatDateGroup(chat.updated);
       if (group !== currentGroup) {
         currentGroup = group;
         const heading = document.createElement("li");
@@ -841,23 +973,16 @@ async function refreshChats() {
         chatListEl.appendChild(heading);
       }
       const row = chatRow(chat);
-      if (chatShortcutIds.length < CHAT_SHORTCUT_COUNT) {
-        chatShortcutIds.push(chat.id);
-        const key = document.createElement("kbd");
-        key.className = "chat-key";
-        key.setAttribute("aria-hidden", "true");
-        key.textContent = chatShortcutIds.length;
-        row.querySelector(".chat-meta").after(key);
-      }
       chatListEl.appendChild(row);
       if (chat.id === currentChatId) setChatName(chat.title);
     }
+    applyChatFilter();
   } catch (err) {
     // A network-level failure (server unreachable) throws a generic
     // "Failed to fetch" here — distinguish that from a real HTTP error so
     // the message actually points at the right thing to check.
     const detail = err instanceof TypeError
-      ? "can't reach the server — is it still running?"
+      ? "can't reach the server. Is it still running?"
       : err.message || String(err);
     chatShortcutIds = [];
     chatListEl.innerHTML = `<li class="empty">Could not load chats: ${detail}</li>`;
@@ -886,6 +1011,7 @@ function chatDateGroup(ts) {
 function chatRow(chat) {
   const li = document.createElement("li");
   li.tabIndex = 0;
+  li.dataset.chatId = chat.id;
   if (chat.id === currentChatId) {
     li.classList.add("active");
     li.setAttribute("aria-current", "true");
@@ -899,7 +1025,13 @@ function chatRow(chat) {
   title.title = chat.title;
   const time = document.createElement("span");
   time.className = "chat-time";
-  time.textContent = relativeTime(chat.updated);
+  time.textContent = relativeTime(chat.updated).replace(/ ago$/, "");
+  if (chat.pinned) {
+    const pinIcon = document.createElement("i");
+    pinIcon.className = "fa-solid fa-thumbtack chat-pin";
+    pinIcon.setAttribute("aria-label", "Pinned");
+    meta.append(pinIcon);
+  }
   meta.append(title, time);
 
   const moreBtn = document.createElement("button");
@@ -915,6 +1047,12 @@ function chatRow(chat) {
 
   li.append(meta, moreBtn);
   li.addEventListener("click", () => selectChat(chat.id));
+  li.addEventListener("contextmenu", (event) => {
+    if (event.target.closest("input")) return; // renaming: the text box keeps its own menu
+    event.preventDefault();
+    event.stopPropagation();
+    toggleChatMenu(moreBtn, li, chat, meta, pointerOf(event));
+  });
   li.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && e.target === li) selectChat(chat.id);
   });
@@ -947,6 +1085,15 @@ function chatMenuItem(label, iconClass, onChoose) {
   return item;
 }
 
+async function setChatPinned(chat, pinned) {
+  await fetch(`/api/chats/${chat.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pinned }),
+  });
+  refreshChats();
+}
+
 async function deleteChat(chat) {
   const confirmed = await confirmModal(`Delete "${chat.title}"?`, { title: "Delete chat?" });
   if (!confirmed) return;
@@ -956,9 +1103,17 @@ async function deleteChat(chat) {
 }
 
 // The menu hangs off the sidebar rather than the row, so the scrolling list can't clip it.
-function positionChatMenu(menu, anchor) {
+function positionChatMenu(menu, anchor, point = null) {
   const gap = 4;
   const sidebarBox = sidebar.getBoundingClientRect();
+  if (point) {
+    const left = Math.min(point.x, sidebarBox.right - menu.offsetWidth - gap);
+    let top = point.y;
+    if (top + menu.offsetHeight > sidebarBox.bottom) top = point.y - menu.offsetHeight;
+    menu.style.top = `${top - sidebarBox.top}px`;
+    menu.style.left = `${left - sidebarBox.left}px`;
+    return;
+  }
   const anchorBox = anchor.getBoundingClientRect();
   const fitsBelow = anchorBox.bottom + gap + menu.offsetHeight <= sidebarBox.bottom;
   const viewportTop = fitsBelow ? anchorBox.bottom + gap : anchorBox.top - gap - menu.offsetHeight;
@@ -966,35 +1121,45 @@ function positionChatMenu(menu, anchor) {
   menu.style.left = `${anchorBox.right - sidebarBox.left - menu.offsetWidth}px`;
 }
 
-function toggleChatMenu(anchor, li, chat, metaEl) {
+function toggleChatMenu(anchor, li, chat, metaEl, point = null) {
   const wasOpenHere = chatMenu !== null && chatMenu.anchor === anchor;
   closeChatMenu();
-  if (wasOpenHere) return;
+  if (wasOpenHere && !point) return;
 
   const menu = document.createElement("div");
   menu.id = "chat-menu";
   menu.setAttribute("role", "menu");
+  const pinLabel = chat.pinned ? "Unpin" : "Pin";
+  const pinIconClass = chat.pinned ? "fa-thumbtack-slash" : "fa-thumbtack";
+  const pinItem = chatMenuItem(pinLabel, pinIconClass, () => setChatPinned(chat, !chat.pinned));
   const renameItem = chatMenuItem("Rename", "fa-pen", () => startRename(li, chat, metaEl));
   const deleteItem = chatMenuItem("Delete", "fa-trash", () => deleteChat(chat));
   deleteItem.classList.add("chat-delete");
-  menu.append(renameItem, deleteItem);
+  const items = [pinItem, renameItem, deleteItem];
+  menu.append(...items);
   menu.addEventListener("click", (e) => e.stopPropagation());
   menu.addEventListener("keydown", (e) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
-    const nextItem = document.activeElement === renameItem ? deleteItem : renameItem;
-    nextItem.focus();
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    const index = items.indexOf(document.activeElement);
+    const next = (index + step + items.length) % items.length;
+    items[next].focus();
   });
 
   sidebar.appendChild(menu);
-  positionChatMenu(menu, anchor);
+  positionChatMenu(menu, anchor, point);
   li.classList.add("menu-open");
-  chatMenu = { element: menu, anchor, row: li };
-  renameItem.focus({ preventScroll: true });
+  chatMenu = { element: menu, anchor, row: li, rowTop: li.getBoundingClientRect().top };
+  pinItem.focus({ preventScroll: true });
 }
 
 document.addEventListener("click", () => closeChatMenu());
-chatListEl.addEventListener("scroll", () => closeChatMenu());
+chatListEl.addEventListener("scroll", () => {
+  if (!chatMenu) return;
+  const moved = Math.abs(chatMenu.row.getBoundingClientRect().top - chatMenu.rowTop);
+  if (moved > 4) closeChatMenu();
+});
 
 function startRename(li, chat, metaEl) {
   const input = document.createElement("input");
@@ -1079,8 +1244,9 @@ function formatFileSize(bytes) {
 // Inline preview vs download-only per extension — text-ish/image/pdf types
 // render in the in-app preview modal; anything else (zips, binaries)
 // should just download since the browser can't show it usefully anyway.
+const FASTA_EXT = ["fasta", "fa", "faa", "fna", "fas"];
 const VIEWABLE_EXT = new Set([
-  "csv", "tsv", "txt", "json", "md", "log",
+  "csv", "tsv", "txt", "json", "md", "markdown", "log", ...FASTA_EXT,
   "png", "jpg", "jpeg", "gif", "svg", "pdf", "html", "htm",
 ]);
 
@@ -1100,7 +1266,7 @@ function paintSaveButton(button, state) {
   const looks = {
     idle: ["folder-plus", button.idleLabel, "Copy into User Files so any chat can use it"],
     saving: ["spinner", "Saving…", ""],
-    saved: ["check", "Saved", "In User Files. Click to open it"],
+    saved: ["floppy-disk", "Saved to app", "In User Files. Click to open it"],
     failed: ["triangle-exclamation", "Retry save", "Couldn't save. Click to try again"],
   };
   const [iconName, label, tip] = looks[state];
@@ -1108,7 +1274,13 @@ function paintSaveButton(button, state) {
   button.classList.add(state);
   button.disabled = state === "saving";
   button.title = tip;
-  button.replaceChildren(faIcon(iconName), document.createTextNode(label));
+  if (button.compact) {
+    // Icon only (a file's row in Outputs); the label is for screen readers.
+    button.setAttribute("aria-label", label);
+    button.replaceChildren(faIcon(iconName));
+  } else {
+    button.replaceChildren(faIcon(iconName), document.createTextNode(label));
+  }
 }
 
 // Brings every save button in line with the saved set.
@@ -1124,9 +1296,20 @@ function syncSaveButtons() {
   }
 }
 
+// The User Files name of an output's saved copy, or null if there isn't one.
+function libraryNameOfOutput(f) {
+  if (!f) return null;
+  for (const file of allFiles) {
+    if (file.task_id === f.task_id && file.origin_path === f.path) return file.name;
+  }
+  return null;
+}
+
 async function saveOutputsToApp(button) {
   if (button.classList.contains("saved")) {
-    activateTab("files");
+    const savedName = libraryNameOfOutput(button.outputFiles[0]);
+    if (savedName) showInUserFiles(savedName);
+    else activateTab("files");
     return;
   }
   const pending = [];
@@ -1154,10 +1337,11 @@ async function saveOutputsToApp(button) {
 }
 
 // A labelled button that saves `outputFiles` (normalized {task_id, path, ...}).
-function buildSaveToAppButton(outputFiles, label = "Save to app") {
+function buildSaveToAppButton(outputFiles, label = "Save to app", compact = false) {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "save-app-btn";
+  button.className = compact ? "save-app-btn compact" : "save-app-btn";
+  button.compact = compact;
   button.outputFiles = outputFiles;
   button.idleLabel = label;
   button.addEventListener("click", () => saveOutputsToApp(button));
@@ -1173,89 +1357,57 @@ function buildSaveToAppButton(outputFiles, label = "Save to app") {
 // One slim row per file. Past a few, the rest fold away behind "Show more".
 const FILES_SHOWN_BEFORE_COLLAPSE = 4;
 
-function buildMessageFileRow(f) {
-  const row = document.createElement("div");
-  row.className = "msg-file";
-
-  const icon = document.createElement("span");
-  icon.className = "msg-file-icon";
-  icon.appendChild(faIcon(fileIconClass(f.name)));
-
-  const label = document.createElement("span");
-  label.className = "msg-file-label";
-  label.title = f.path || f.name;
-  const name = document.createElement("span");
-  name.className = "msg-file-name";
-  name.textContent = f.name;
-  label.appendChild(name);
-  const folder = (f.path || "").slice(0, (f.path || "").lastIndexOf("/") + 1);
-  if (folder) {
-    const folderEl = document.createElement("span");
-    folderEl.className = "msg-file-dir";
-    folderEl.textContent = folder;
-    label.appendChild(folderEl);
-  }
-
-  const size = document.createElement("span");
-  size.className = "msg-file-size";
-  size.textContent = formatFileSize(f.size);
-
-  row.append(icon, label, size);
-
-  const ext = f.name.split(".").pop().toLowerCase();
-  if (VIEWABLE_EXT.has(ext)) {
-    const view = document.createElement("button");
-    view.type = "button";
-    view.className = "msg-file-btn";
-    view.title = `View ${f.name}`;
-    view.setAttribute("aria-label", `View ${f.name}`);
-    view.replaceChildren(faIcon("eye"));
-    view.addEventListener("click", () => openPreview(f));
-    row.appendChild(view);
-  }
-
-  const download = document.createElement("a");
-  download.className = "msg-file-btn";
-  download.href = `${outputFileUrl(f)}?dl=1`;
-  download.download = f.name;
-  download.title = `Download ${f.name}`;
-  download.setAttribute("aria-label", `Download ${f.name}`);
-  download.replaceChildren(faIcon("download"));
-  row.appendChild(download);
-
-  row.appendChild(buildSaveToAppButton([f]));
-  return row;
+function setMessageFilesFolded(box, folded) {
+  box.classList.toggle("folded", folded);
+  box.querySelector(".msg-files-fold").setAttribute("aria-expanded", folded ? "false" : "true");
 }
 
 function buildMessageFiles(files) {
   const entries = [];
-  let totalBytes = 0;
-  for (const file of files) {
-    const entry = normalizeOutputFile(file);
-    entries.push(entry);
-    totalBytes += entry.size || 0;
-  }
+  for (const file of files) entries.push(normalizeOutputFile(file));
 
   const box = document.createElement("div");
   box.className = "msg-files";
 
-  if (entries.length > 1) {
-    const head = document.createElement("div");
-    head.className = "msg-files-head";
-    const title = document.createElement("span");
-    title.className = "msg-files-title";
-    title.textContent = `${entries.length} files · ${formatFileSize(totalBytes)}`;
-    head.append(title, buildSaveToAppButton(entries, "Save all to app"));
-    box.appendChild(head);
-  }
+  // The fold bar: a chevron, the count and every file name on one line.
+  // Folded, it's all that shows; clicking it opens or shuts the list.
+  const fold = document.createElement("button");
+  fold.type = "button";
+  fold.className = "msg-files-fold";
+  fold.setAttribute("aria-expanded", "true");
+  const chevron = faIcon("chevron-down");
+  chevron.classList.add("msg-files-chevron");
+  const foldCount = document.createElement("span");
+  foldCount.className = "msg-files-fold-count";
+  foldCount.textContent = entries.length === 1 ? "1 file" : `${entries.length} files`;
+  const foldNames = document.createElement("span");
+  foldNames.className = "msg-files-fold-names";
+  const names = [];
+  for (const entry of entries) names.push(entry.name);
+  foldNames.textContent = names.join(", ");
+  foldNames.title = names.join("\n");
+  fold.append(chevron, foldCount, foldNames);
+  fold.addEventListener("click", () => setMessageFilesFolded(box, !box.classList.contains("folded")));
+  box.appendChild(fold);
 
-  for (let index = 0; index < entries.length; index++) {
-    const row = buildMessageFileRow(entries[index]);
-    if (index >= FILES_SHOWN_BEFORE_COLLAPSE) row.classList.add("extra");
-    box.appendChild(row);
+  const rows = document.createElement("ul");
+  rows.className = "output-rows";
+  appendOutputTree(rows, entries);
+  // Past the first few top-level rows (folders and loose files), the rest
+  // fold away behind "Show more", along with everything inside them.
+  let topLevelCount = 0;
+  let pastLimit = false;
+  for (const row of rows.children) {
+    const depth = Number(row.style.getPropertyValue("--depth")) || 0;
+    if (depth === 0) {
+      topLevelCount++;
+      pastLimit = topLevelCount > FILES_SHOWN_BEFORE_COLLAPSE;
+    }
+    if (pastLimit) row.classList.add("extra");
   }
+  box.appendChild(rows);
 
-  const hiddenCount = entries.length - FILES_SHOWN_BEFORE_COLLAPSE;
+  const hiddenCount = topLevelCount - FILES_SHOWN_BEFORE_COLLAPSE;
   if (hiddenCount > 0) {
     box.classList.add("collapsed");
     const more = document.createElement("button");
@@ -1278,7 +1430,9 @@ function buildMessageFiles(files) {
 // app generates itself; doesn't attempt full RFC 4180 quoting edge cases.
 function renderDelimited(text, delim) {
   const rows = text.replace(/\r\n?/g, "\n").split("\n").filter((l) => l.length);
+  const box = document.createElement("div");
   const table = document.createElement("table");
+  box.appendChild(table);
   rows.slice(0, 500).forEach((row, i) => {
     const tr = document.createElement("tr");
     for (const cell of row.split(delim)) {
@@ -1291,10 +1445,82 @@ function renderDelimited(text, delim) {
   if (rows.length > 500) {
     const note = document.createElement("div");
     note.className = "preview-loading";
-    note.textContent = `Showing first 500 of ${rows.length} rows — download for the full file.`;
-    previewBody.appendChild(note);
+    note.textContent = `Showing first 500 of ${rows.length} rows. Download for the full file.`;
+    box.appendChild(note);
   }
-  return table;
+  return box;
+}
+
+// A FASTA file is records: a ">" header line, then the sequence over one or
+// more lines. Shows a count, then each header above its joined sequence.
+const FASTA_MAX_RECORDS = 200;
+function parseFasta(text) {
+  const records = [];
+  let current = null;
+  for (const rawLine of text.replace(/\r\n?/g, "\n").split("\n")) {
+    const line = rawLine.trim();
+    if (line.startsWith(">")) {
+      current = { header: line.slice(1).trim(), sequence: "" };
+      records.push(current);
+    } else if (line && current) {
+      current.sequence += line;
+    }
+  }
+  return records;
+}
+
+function renderFasta(text) {
+  const records = parseFasta(text);
+  const box = document.createElement("div");
+  if (records.length === 0) {
+    box.className = "preview-loading";
+    box.textContent = "No FASTA records found: a record starts with a line beginning with \">\".";
+    return box;
+  }
+
+  let totalLength = 0;
+  for (const record of records) totalLength += record.sequence.length;
+  const summary = document.createElement("div");
+  summary.className = "fasta-summary";
+  const noun = records.length === 1 ? "sequence" : "sequences";
+  summary.textContent = `${records.length.toLocaleString()} ${noun} · ${totalLength.toLocaleString()} residues`;
+  box.appendChild(summary);
+
+  for (const record of records.slice(0, FASTA_MAX_RECORDS)) {
+    const header = document.createElement("div");
+    header.className = "fasta-header";
+    const headerText = document.createElement("span");
+    headerText.textContent = record.header || "(no name)";
+    const length = document.createElement("span");
+    length.className = "fasta-length";
+    length.textContent = `${record.sequence.length.toLocaleString()} long`;
+    header.append(headerText, length);
+
+    const sequence = document.createElement("div");
+    sequence.className = "fasta-seq";
+    sequence.textContent = record.sequence;
+    box.append(header, sequence);
+  }
+  if (records.length > FASTA_MAX_RECORDS) {
+    const note = document.createElement("div");
+    note.className = "preview-loading";
+    note.textContent = `Showing first ${FASTA_MAX_RECORDS} of ${records.length.toLocaleString()} sequences. Download for the full file.`;
+    box.appendChild(note);
+  }
+  return box;
+}
+
+// Stands where the View button would be for a file the preview can't show,
+// so the buttons stay in columns and it's clear why there's no preview.
+function buildNoPreviewButton(fileName) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "msg-file-btn no-preview";
+  button.disabled = true;
+  button.title = `${fileName} can't be previewed. Download it to open it`;
+  button.setAttribute("aria-label", `${fileName} can't be previewed`);
+  button.replaceChildren(faIcon("eye"));
+  return button;
 }
 
 function closePreview() {
@@ -1330,53 +1556,171 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && confirmModalEl.classList.contains("show")) _settleConfirm(false);
 });
 
-async function openPreview(f) {
+function openPreview(f, options = {}) {
   const viewUrl = `/api/tasks/${f.task_id}/outputs/${f.path
     .split("/")
     .map(encodeURIComponent)
     .join("/")}`;
-  const ext = f.name.split(".").pop().toLowerCase();
+  return showPreview(viewUrl, f.name, f.path || f.name, options);
+}
 
-  previewIcon.replaceChildren(faIcon(fileIconClass(f.name)));
-  previewName.textContent = f.path || f.name;
+// The modal for any file the server can send: a run's output or a User File.
+// An image that fits the preview to start with. Scroll or pinch zooms
+// around the pointer, dragging pans, double-click goes back to fit.
+function buildZoomableImage(src) {
+  const view = document.createElement("div");
+  view.className = "zoom-view";
+  const img = document.createElement("img");
+  img.src = src;
+  img.draggable = false;
+  view.appendChild(img);
+  const hint = document.createElement("div");
+  hint.className = "zoom-hint";
+  hint.textContent = "Scroll to zoom · drag to move · double-click to fit";
+  view.appendChild(hint);
+
+  let scale = 1;
+  let x = 0;
+  let y = 0;
+  const MIN_SCALE = 1;
+  const MAX_SCALE = 12;
+
+  function apply() {
+    img.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+    view.classList.toggle("zoomed", scale > 1);
+    hint.textContent = scale > 1
+      ? `${Math.round(scale * 100)}% · double-click to fit`
+      : "Scroll to zoom · drag to move · double-click to fit";
+    showHint();
+  }
+
+  // The hint only shows while zooming or panning, then fades out.
+  let hintTimer = null;
+  function showHint() {
+    hint.classList.add("visible");
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => hint.classList.remove("visible"), 900);
+  }
+
+  function reset() {
+    scale = 1;
+    x = 0;
+    y = 0;
+    apply();
+  }
+
+  // Keeps the image from being dragged out of sight.
+  function clampPan() {
+    const box = view.getBoundingClientRect();
+    const maxX = (img.offsetWidth * scale - box.width) / 2;
+    const maxY = (img.offsetHeight * scale - box.height) / 2;
+    x = Math.min(Math.max(x, -Math.max(maxX, 0)), Math.max(maxX, 0));
+    y = Math.min(Math.max(y, -Math.max(maxY, 0)), Math.max(maxY, 0));
+  }
+
+  view.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    // A trackpad pinch arrives as a wheel event with ctrlKey and small deltas.
+    const step = event.ctrlKey ? 0.01 : 0.0015;
+    const factor = Math.exp(-event.deltaY * step);
+    const newScale = Math.min(Math.max(scale * factor, MIN_SCALE), MAX_SCALE);
+    // Zoom around the pointer: keep the point under it in place.
+    const box = view.getBoundingClientRect();
+    const px = event.clientX - box.left - box.width / 2;
+    const py = event.clientY - box.top - box.height / 2;
+    const ratio = newScale / scale;
+    x = px - (px - x) * ratio;
+    y = py - (py - y) * ratio;
+    scale = newScale;
+    clampPan();
+    apply();
+  }, { passive: false });
+
+  let dragStart = null;
+  view.addEventListener("pointerdown", (event) => {
+    if (scale <= 1) return;
+    view.setPointerCapture(event.pointerId);
+    dragStart = { px: event.clientX, py: event.clientY, x, y };
+    view.classList.add("dragging");
+  });
+  view.addEventListener("pointermove", (event) => {
+    if (!dragStart) return;
+    x = dragStart.x + event.clientX - dragStart.px;
+    y = dragStart.y + event.clientY - dragStart.py;
+    clampPan();
+    apply();
+  });
+  function endDrag() {
+    dragStart = null;
+    view.classList.remove("dragging");
+  }
+  view.addEventListener("pointerup", endDrag);
+  view.addEventListener("pointercancel", endDrag);
+
+  view.addEventListener("dblclick", (event) => {
+    if (scale > 1) {
+      reset();
+      return;
+    }
+    // Zoom in to 3x on the spot that was double-clicked.
+    const box = view.getBoundingClientRect();
+    const px = event.clientX - box.left - box.width / 2;
+    const py = event.clientY - box.top - box.height / 2;
+    scale = 3;
+    x = -px * 2;
+    y = -py * 2;
+    clampPan();
+    apply();
+  });
+
+  return view;
+}
+
+// side: open as a drawer on the right instead of a centred card.
+async function showPreview(viewUrl, fileName, label, { side = false } = {}) {
+  previewModal.classList.toggle("side", side);
+  previewIcon.replaceChildren(faIcon(fileIconClass(fileName)));
+  previewName.textContent = label;
   previewDownload.href = `${viewUrl}?dl=1`;
-  previewDownload.download = f.name;
+  previewDownload.download = fileName;
   previewBody.innerHTML = '<div class="preview-loading">Loading…</div>';
   previewModal.classList.add("show");
+  const content = await buildPreviewContent(viewUrl, fileName);
+  previewBody.replaceChildren(content);
+}
+
+// What a preview shows for one file: the modal and the Files page's
+// preview pane both use it.
+async function buildPreviewContent(viewUrl, fileName) {
+  const ext = fileName.split(".").pop().toLowerCase();
 
   if (["png", "jpg", "jpeg", "gif", "svg"].includes(ext)) {
-    previewBody.innerHTML = "";
-    const img = document.createElement("img");
-    img.src = viewUrl;
-    previewBody.appendChild(img);
-    return;
+    return buildZoomableImage(viewUrl);
   }
   if (ext === "pdf") {
-    previewBody.innerHTML = "";
     const frame = document.createElement("iframe");
     frame.src = viewUrl;
-    previewBody.appendChild(frame);
-    return;
+    return frame;
   }
 
   try {
     const res = await fetch(viewUrl);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
-    previewBody.innerHTML = "";
-    if (ext === "csv") {
-      previewBody.appendChild(renderDelimited(text, ","));
-    } else if (ext === "tsv") {
-      previewBody.appendChild(renderDelimited(text, "\t"));
-    } else if (ext === "json") {
+    if (ext === "csv") return renderDelimited(text, ",");
+    if (ext === "tsv") return renderDelimited(text, "\t");
+    if (FASTA_EXT.includes(ext)) return renderFasta(text);
+    if (ext === "json") {
       const pre = document.createElement("pre");
       try {
         pre.textContent = JSON.stringify(JSON.parse(text), null, 2);
       } catch {
         pre.textContent = text;
       }
-      previewBody.appendChild(pre);
-    } else if (["html", "htm"].includes(ext)) {
+      return pre;
+    }
+    if (["md", "markdown"].includes(ext)) return buildMarkdownFileBody(text, viewUrl);
+    if (["html", "htm"].includes(ext)) {
       const frame = document.createElement("iframe");
       // Agent-written HTML is untrusted (it can embed fetched or uploaded
       // data). Scripts may run, for interactive plots, but without
@@ -1384,14 +1728,13 @@ async function openPreview(f) {
       // this page, its token, or call /api/* as the app.
       frame.sandbox = "allow-scripts";
       frame.srcdoc = text;
-      previewBody.appendChild(frame);
-    } else {
-      const pre = document.createElement("pre");
-      pre.textContent = text;
-      previewBody.appendChild(pre);
+      return frame;
     }
+    const pre = document.createElement("pre");
+    pre.textContent = text;
+    return pre;
   } catch (err) {
-    previewBody.innerHTML = `<div class="preview-error">Couldn't load preview: ${err.message || err}</div>`;
+    return el("div", "preview-error", `Couldn't load preview: ${err.message || err}`);
   }
 }
 
@@ -1423,14 +1766,15 @@ function normalizeOutputFile(f) {
   return f.path && f.path.includes("\\") ? { ...f, path: f.path.replaceAll("\\", "/") } : f;
 }
 
-function registerOutputFiles(files, prompt, ts) {
+// `address` is the answer the files came with, like 14.7.12.
+function registerOutputFiles(files, prompt, ts, address = null) {
   if (!files || !files.length) return;
   const seen = new Set(chatOutputFiles.map((f) => `${f.task_id}/${f.path}`));
   for (const f of files.map(normalizeOutputFile)) {
     const key = `${f.task_id}/${f.path}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    chatOutputFiles.push({ ...f, prompt: prompt || "", ts: ts || Date.now() / 1000 });
+    chatOutputFiles.push({ ...f, prompt: prompt || "", ts: ts || Date.now() / 1000, address });
   }
   renderOutputTray();
   renderViewer();
@@ -1472,13 +1816,17 @@ async function showMarkdownFile(url) {
     return;
   }
   if (viewerMarkdownUrl !== url) return; // the user moved on while it loaded
+  viewerMarkdown.replaceChildren(buildMarkdownFileBody(text, url));
+}
 
+// A Markdown file's text, rendered; plain text if it can't be. `url` is
+// where the file came from.
+function buildMarkdownFileBody(text, url) {
   const body = renderMarkdown(text, []);
   if (!body) {
     const plain = document.createElement("pre");
     plain.textContent = text;
-    viewerMarkdown.replaceChildren(plain);
-    return;
+    return plain;
   }
   // Relative images and links point into the run's output folder.
   for (const image of body.querySelectorAll("img[src]")) {
@@ -1487,7 +1835,7 @@ async function showMarkdownFile(url) {
   for (const link of body.querySelectorAll("a[href]")) {
     link.href = new URL(link.getAttribute("href"), new URL(url, location.href)).href;
   }
-  viewerMarkdown.replaceChildren(body);
+  return body;
 }
 
 function renderViewer() {
@@ -1560,9 +1908,12 @@ function renderOutputTray() {
   outputBadgeEl.textContent = chatOutputFiles.length || "";
   const term = outputSearchEl.value.trim().toLowerCase();
   const visible = chatOutputFiles
-    .filter((f) => !term || f.name.toLowerCase().includes(term) || f.prompt.toLowerCase().includes(term))
+    .filter((f) => !term || f.name.toLowerCase().includes(term) || f.prompt.toLowerCase().includes(term)
+      || (f.address || "").includes(term))
     .sort((a, b) => b.ts - a.ts);
   visibleOutputFiles = visible;
+  refreshAnswerOutputItems();
+  renderRhsFilePreviewer();
 
   outputDownloadAllBtn.disabled = visible.length === 0;
   outputDownloadAllBtn.textContent =
@@ -1595,50 +1946,757 @@ function renderOutputTray() {
     outputListEl.innerHTML = '<li class="empty">No files match your search</li>';
     return;
   }
+  // One group per answer the files came with, newest first: its address and
+  // question once, then a slim row per file.
+  const groups = new Map();
   for (const f of visible) {
-    const li = document.createElement("li");
-    li.className = "output-item";
-
-    const icon = document.createElement("span");
-    icon.className = "output-icon";
-    icon.appendChild(faIcon(fileIconClass(f.name)));
-
-    const meta = document.createElement("span");
-    meta.className = "output-meta";
-    const name = document.createElement("span");
-    name.className = "output-name";
-    name.textContent = f.path || f.name;
-    name.title = f.path || f.name;
-    const sub = document.createElement("span");
-    sub.className = "output-sub";
-    const when = new Date(f.ts * 1000).toLocaleString([], {
-      month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
-    });
-    sub.textContent = `${formatFileSize(f.size)} · ${when}${f.prompt ? ` · "${f.prompt.slice(0, 40)}${f.prompt.length > 40 ? "…" : ""}"` : ""}`;
-    meta.append(name, sub);
-    li.append(icon, meta);
-
-    const ext = f.name.split(".").pop().toLowerCase();
-    if (VIEWABLE_EXT.has(ext)) {
-      const view = document.createElement("button");
-      view.className = "msg-file-btn";
-      view.title = `View ${f.name}`;
-      view.replaceChildren(faIcon("eye"));
-      view.addEventListener("click", () => openPreview(f));
-      li.appendChild(view);
-    }
-    const url = `/api/tasks/${f.task_id}/outputs/${f.path.split("/").map(encodeURIComponent).join("/")}`;
-    const download = document.createElement("a");
-    download.className = "msg-file-btn";
-    download.href = `${url}?dl=1`;
-    download.download = f.name;
-    download.title = `Download ${f.name}`;
-    download.replaceChildren(faIcon("download"));
-    li.appendChild(download);
-    li.appendChild(buildSaveToAppButton([f]));
-
-    outputListEl.appendChild(li);
+    const key = f.address || f.task_id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(f);
   }
+  for (const files of groups.values()) {
+    const first = files[0];
+    const group = document.createElement("li");
+    group.className = "output-group";
+    const head = document.createElement("div");
+    head.className = "output-group-head";
+    if (first.address) head.appendChild(buildAddressLink(first.address));
+    const question = document.createElement("span");
+    question.className = "output-group-question";
+    question.textContent = first.prompt || "Earlier run";
+    question.title = first.prompt || "";
+    const count = document.createElement("span");
+    count.className = "output-group-count";
+    count.textContent = `${files.length} file${files.length === 1 ? "" : "s"}`;
+    head.append(question, count);
+    const rows = document.createElement("ul");
+    rows.className = "output-rows";
+    appendOutputTree(rows, files);
+    group.append(head, rows);
+    outputListEl.appendChild(group);
+  }
+}
+
+// Rebuilds the output rows under answers, so their saved and attached state
+// and preview highlight match the Outputs tab's.
+function refreshAnswerOutputItems() {
+  for (const old of document.querySelectorAll(".msg-files .output-item")) {
+    const fresh = buildOutputFileItem(old.outputFile);
+    fresh.style.setProperty("--depth", old.style.getPropertyValue("--depth"));
+    if (old.classList.contains("extra")) fresh.classList.add("extra");
+    // Keep it hidden under a folded folder, or the folder shows shut over visible files.
+    if (old.classList.contains("folder-hidden")) fresh.classList.add("folder-hidden");
+    old.replaceWith(fresh);
+  }
+}
+
+function outputKey(f) {
+  return `${f.task_id}/${f.path}`;
+}
+
+// Clicking a row opens it in the viewer, and clicking it again closes it.
+function toggleOutputPreview(f) {
+  toggleViewer({ kind: "output", file: f, list: "outputs" });
+}
+
+// ---- the rhs-file-previewer: one drawer on the right for every file list ----
+// It holds an exact reference to its file, so it stays open across tabs and
+// chats until it's closed:
+//   { kind: "library", name, list }  a User File, by name
+//   { kind: "output", file, list }   a run's output, by task_id and path
+// `list` is where it was opened ("files", "attachments" or "outputs").
+const VIEWER_KEY = "rhsFilePreviewer";
+const VIEWER_WIDTH_KEY = "rhsFilePreviewerWidth";
+const viewerEl = document.getElementById("rhs-file-previewer");
+// The body is kept while the same file stays open, so it isn't refetched.
+const viewerBody = { bodyName: null, bodyEl: null };
+let viewerRef = null;
+
+function viewedLibraryName() {
+  if (viewerRef === null || viewerRef.kind !== "library") return null;
+  return viewerRef.name;
+}
+
+function viewedOutputKey() {
+  if (viewerRef === null || viewerRef.kind !== "output") return null;
+  return outputKey(viewerRef.file);
+}
+
+function viewerRefKey(ref) {
+  if (ref.kind === "output") return outputKey(ref.file);
+  return ref.name;
+}
+
+function saveViewerRef() {
+  try {
+    if (viewerRef === null) localStorage.removeItem(VIEWER_KEY);
+    else localStorage.setItem(VIEWER_KEY, JSON.stringify(viewerRef));
+  } catch {
+    /* blocked storage: the viewer starts shut next time */
+  }
+}
+
+function restoreViewer() {
+  let saved = null;
+  try {
+    saved = localStorage.getItem(VIEWER_KEY);
+    const width = Number(localStorage.getItem(VIEWER_WIDTH_KEY));
+    if (width > 0) document.documentElement.style.setProperty("--viewer-width", `${width}px`);
+  } catch {
+    /* blocked storage: no file is open */
+  }
+  if (!saved) return;
+  try {
+    const ref = JSON.parse(saved);
+    if (ref && (ref.kind === "library" || ref.kind === "output")) viewerRef = ref;
+  } catch {
+    // Saved before the viewer was shared: a User File's bare name.
+    viewerRef = { kind: "library", name: saved, list: "files" };
+  }
+}
+
+function openViewer(ref) {
+  viewerRef = ref;
+  if (viewedLibraryName() !== tagEditingName) tagEditingName = null;
+  saveViewerRef();
+  renderViewerLists();
+}
+
+function toggleViewer(ref) {
+  const isOpen = viewerRef !== null && viewerRef.kind === ref.kind && viewerRefKey(viewerRef) === viewerRefKey(ref);
+  if (isOpen) closeViewer();
+  else openViewer(ref);
+}
+
+function closeViewer() {
+  viewerRef = null;
+  tagEditingName = null;
+  saveViewerRef();
+  renderViewerLists();
+}
+
+// Every list marks the open file's row, so all of them redraw.
+function renderViewerLists() {
+  renderFileList();
+  renderAttachmentsTab();
+  renderOutputTray();
+}
+
+// The Outputs tab's files in the order its rows show them: grouped by
+// answer, newest first, then each group as a folder tree (appendOutputTree).
+function outputsInDisplayOrder() {
+  const groups = new Map();
+  for (const f of visibleOutputFiles) {
+    const key = f.address || f.task_id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(f);
+  }
+  // Files in a folded folder aren't shown, so the arrow keys skip them.
+  const ordered = [];
+  for (const files of groups.values()) {
+    for (const f of [...files].sort(compareOutputPaths)) {
+      if (!isInFoldedOutputFolder(f)) ordered.push(f);
+    }
+  }
+  return ordered;
+}
+
+// The keys of a list's files, in the order it shows them.
+function viewerListKeys(list) {
+  const keys = [];
+  if (list === "files") {
+    for (const file of visibleFiles) keys.push(file.name);
+  } else if (list === "attachments") {
+    for (const name of attachedNamesInOrder()) keys.push(name);
+  } else {
+    for (const f of outputsInDisplayOrder()) keys.push(outputKey(f));
+  }
+  return keys;
+}
+
+function viewerRefAt(list, index) {
+  if (list === "outputs") return { kind: "output", file: outputsInDisplayOrder()[index], list: list };
+  return { kind: "library", name: viewerListKeys(list)[index], list: list };
+}
+
+// Up and down step through a list, from the open file when it's in it.
+function stepViewer(list, step) {
+  const keys = viewerListKeys(list);
+  if (keys.length === 0) return;
+  const index = viewerRef === null ? -1 : keys.indexOf(viewerRefKey(viewerRef));
+  let next = index + step;
+  if (index === -1) next = step > 0 ? 0 : keys.length - 1;
+  if (next < 0 || next >= keys.length) return;
+  openViewer(viewerRefAt(list, next));
+  for (const row of document.querySelectorAll(".panel.active .previewing")) {
+    row.scrollIntoView({ block: "nearest" });
+  }
+}
+
+// Enter opens the viewed file large.
+function openViewerLarge() {
+  if (viewerRef === null) return;
+  if (viewerRef.kind === "output") {
+    const f = viewerRef.file;
+    if (VIEWABLE_EXT.has(f.name.split(".").pop().toLowerCase())) openPreview(f);
+    return;
+  }
+  const file = fileByName(viewerRef.name);
+  if (file) openLibraryFile(file);
+}
+
+// The User File the viewer's file is, or null: a library file itself, or
+// a run's output once it's saved to the app.
+function viewedUserFile() {
+  if (viewerRef === null) return null;
+  if (viewerRef.kind === "library") return fileByName(viewerRef.name);
+  const savedName = savedNameOfOutput(viewerRef.file);
+  if (savedName === null) return null;
+  return fileByName(savedName);
+}
+
+// The viewed file's User Files name, also when it was opened as an output.
+function viewedUserFileName() {
+  const file = viewedUserFile();
+  if (file === null) return null;
+  return file.name;
+}
+
+// Whether `f` is the run output the viewed User File was saved from.
+function isViewedSavedOutput(f) {
+  const name = viewedUserFileName();
+  return name !== null && savedNameOfOutput(f) === name;
+}
+
+// The run output a User File was saved from, when it's in this chat.
+function outputOfUserFile(file) {
+  if (!file.task_id) return null;
+  for (const f of chatOutputFiles) {
+    if (f.task_id === file.task_id && f.path === file.origin_path) return f;
+  }
+  return null;
+}
+
+function noValue() {
+  return document.createTextNode("—");
+}
+
+// A greyed-out stand-in, so every file gets the same row of buttons.
+function disabledPaneButton(icon, label, reason) {
+  const button = buildPaneButton(icon, label, () => {});
+  button.disabled = true;
+  button.title = reason;
+  return button;
+}
+
+// The viewer shows the same buttons and details for every file, wherever
+// it was opened from. What a file doesn't have is greyed out or "—".
+function viewerPane() {
+  if (viewerRef === null) return null;
+  const output = viewerRef.kind === "output" ? viewerRef.file : null;
+  const userFile = viewedUserFile();
+  if (output === null && userFile === null) return null; // not loaded yet, or deleted
+
+  let name;
+  let title;
+  let url;
+  let key;
+  let openLarge;
+  let downloadUrl;
+  if (output !== null) {
+    name = output.name;
+    title = output.path || output.name;
+    url = outputFileUrl(output);
+    key = outputKey(output);
+    openLarge = () => openPreview(output);
+    downloadUrl = `${url}?dl=1`;
+  } else {
+    name = userFile.name;
+    title = userFile.name;
+    url = libraryFileUrl(userFile.name);
+    key = userFile.name;
+    openLarge = () => openLibraryFile(userFile);
+    downloadUrl = null;
+  }
+
+  const actions = [];
+  actions.push(buildOpenLargeButton(name, openLarge));
+  actions.push(buildPaneButton("download", "Download", () => {
+    if (downloadUrl === null) {
+      downloadFile(userFile);
+      return;
+    }
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = name;
+    link.click();
+  }));
+  if (output !== null) actions.push(buildSaveToAppButton([output], "Save to app"));
+  else actions.push(buildAlreadySavedButton());
+  const notSaved = "Save it to the app first";
+  if (userFile !== null) {
+    actions.push(buildAttachButton(userFile.name));
+    actions.push(buildPaneButton("folder-open", "Show in User Files", () => showInUserFiles(userFile.name)));
+    // Rename, move, tags, copy and delete, from the same menu as a row's ⋯.
+    const more = buildPaneButton("ellipsis", "More", (event) => {
+      event.stopPropagation();
+      openFileMenu(more, fileMenuItems(userFile));
+    });
+    more.setAttribute("aria-haspopup", "menu");
+    actions.push(more);
+  } else {
+    actions.push(disabledPaneButton("paperclip", "Attach", notSaved));
+    actions.push(disabledPaneButton("folder-open", "Show in User Files", notSaved));
+    actions.push(disabledPaneButton("ellipsis", "More", notSaved));
+  }
+
+  // A saved output shows its User File's details, so the same file reads
+  // the same from every list.
+  let address;
+  let author;
+  let folder;
+  let source;
+  let question;
+  let original;
+  let size;
+  let added;
+  if (userFile === null) {
+    const outputFolder = (output.path || "").slice(0, (output.path || "").lastIndexOf("/") + 1);
+    address = buildPreviewAddress({ address: output.address, source: "chat" });
+    author = buildAuthorValue(output.agent);
+    folder = [document.createTextNode(outputFolder || "Top of the run's folder")];
+    source = [document.createTextNode("Made in this chat")];
+    size = formatFileSize(output.size);
+    added = new Date(output.ts * 1000).toLocaleString();
+  } else {
+    address = buildPreviewAddress(userFile);
+    author = buildAuthorValue(userFile.author);
+    folder = [document.createTextNode(userFile.folder)];
+    source = buildPreviewSource(userFile);
+    size = formatFileSize(userFile.size);
+    added = new Date(userFile.added * 1000).toLocaleString();
+  }
+  let questionOutput = output;
+  if (questionOutput === null) questionOutput = outputOfUserFile(userFile);
+  if (questionOutput !== null) question = document.createTextNode(questionOutput.prompt || "Earlier run");
+  else question = noValue();
+  if (userFile !== null && userFile.derived_from) original = buildPreviewOriginal(userFile);
+  else original = [noValue()];
+  let tags = [noValue()];
+  if (userFile !== null) tags = buildPreviewTags(userFile);
+  const isAttached = userFile !== null && attached.has(userFile.name);
+
+  const facts = [
+    buildPreviewFact("Address", ...address),
+    buildPreviewFact("Author", author),
+    buildPreviewFact("Folder", ...folder),
+    buildPreviewFact("Source", ...source),
+    buildPreviewFact("Question", question),
+    buildPreviewFact("Status", document.createTextNode(fileStatusText(userFile !== null, isAttached))),
+    buildPreviewFact("Original", ...original),
+    buildPreviewFact("Size", document.createTextNode(size)),
+    buildPreviewFact("Added", document.createTextNode(added)),
+    buildPreviewFact("Tags", ...tags),
+  ];
+
+  return { name: name, title: title, url: url, key: key, actions: actions, facts: facts };
+}
+
+function renderRhsFilePreviewer() {
+  const pane = viewerPane();
+  viewerEl.hidden = pane === null;
+  document.body.classList.toggle("viewer-open", pane !== null);
+  if (pane === null) {
+    viewerBody.bodyName = null;
+    viewerBody.bodyEl = null;
+    viewerEl.replaceChildren();
+    return;
+  }
+  const keys = viewerListKeys(viewerRef.list);
+  const list = viewerRef.list;
+  fillPreviewPane(viewerEl, pane, viewerBody, {
+    onClose: closeViewer,
+    position: { index: keys.indexOf(viewerRefKey(viewerRef)), count: keys.length, onStep: (step) => stepViewer(list, step) },
+    resizable: true,
+  });
+}
+
+viewerEl.addEventListener("contextmenu", (event) => {
+  if (event.target.closest(".pane-body, input")) return;
+  const file = viewedUserFile();
+  if (!file) return;
+  event.preventDefault();
+  openFileMenu(viewerEl, fileMenuItems(file), pointerOf(event));
+});
+
+// The viewer sits under the sticky header, so it needs the header's height.
+function measureHeader() {
+  const header = document.querySelector("header");
+  document.documentElement.style.setProperty("--header-height", `${header.offsetHeight}px`);
+}
+measureHeader();
+window.addEventListener("resize", measureHeader);
+
+// The User Files name a run's output was saved under, or null.
+function savedNameOfOutput(f) {
+  for (const file of allFiles) {
+    if (file.task_id === f.task_id && file.origin_path === f.path) return file.name;
+  }
+  return null;
+}
+
+// Words for the preview pane's Status line.
+function fileStatusText(isSaved, isAttached) {
+  const saved = isSaved ? "Saved to User Files" : "Not saved to User Files";
+  const attachedText = isAttached ? "attached to this chat" : "not attached to this chat";
+  return `${saved}, ${attachedText}`;
+}
+
+// Folders before files at each level, then by name, so a folder's files
+// follow its row.
+function compareOutputPaths(a, b) {
+  const partsA = (a.path || a.name).split("/");
+  const partsB = (b.path || b.name).split("/");
+  const shared = Math.min(partsA.length, partsB.length);
+  for (let i = 0; i < shared; i++) {
+    if (partsA[i] === partsB[i]) continue;
+    const aIsFolder = i < partsA.length - 1;
+    const bIsFolder = i < partsB.length - 1;
+    if (aIsFolder !== bIsFolder) return aIsFolder ? -1 : 1;
+    return partsA[i].localeCompare(partsB[i]);
+  }
+  return partsA.length - partsB.length;
+}
+
+// A folder's row in a file tree; right-click for what can be done to all
+// the files under it (`files`, at every depth).
+function buildOutputFolderRow(folderName, depth, folderPath, files) {
+  const li = document.createElement("li");
+  li.className = "output-folder";
+  li.style.setProperty("--depth", depth);
+  li.title = folderPath + "/";
+  li.foldKey = outputFolderKey(files[0], folderPath);
+  li.setAttribute("role", "button");
+  li.tabIndex = 0;
+  li.setAttribute("aria-expanded", "true");
+  li.addEventListener("click", () => setOutputFolderFolded(li, !li.classList.contains("folded")));
+  li.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    setOutputFolderFolded(li, !li.classList.contains("folded"));
+  });
+  li.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    openFileMenu(li, outputFolderMenuItems(li, folderPath, files), pointerOf(event));
+  });
+  const chevron = faIcon("chevron-down");
+  chevron.classList.add("output-folder-chevron");
+  const icon = document.createElement("span");
+  icon.className = "output-icon";
+  icon.appendChild(faIcon("folder"));
+  const name = document.createElement("span");
+  name.className = "output-name";
+  name.textContent = folderName;
+  const count = document.createElement("span");
+  count.className = "output-folder-count";
+  count.textContent = files.length;
+  li.append(chevron, icon, name, count);
+  return li;
+}
+
+// A folder row's menu: download, save or attach everything under it, fold it, copy its path.
+function outputFolderMenuItems(folderRow, folderPath, files) {
+  const count = files.length === 1 ? "1 file" : `${files.length} files`;
+  const items = [];
+  items.push(menuButton("download", `Download folder (${count})`, () => downloadOutputFolder(folderPath, files)));
+  let allSaved = true;
+  for (const f of files) {
+    if (!savedOutputKeys.has(outputKey(f))) allSaved = false;
+  }
+  if (!allSaved) {
+    items.push(menuButton("folder-plus", `Save folder to app (${count})`, () => saveOutputsToApp(buildSaveToAppButton(files))));
+  }
+  const folded = folderRow.classList.contains("folded");
+  items.push(menuButton(folded ? "chevron-down" : "chevron-up", folded ? "Expand folder" : "Collapse folder",
+    () => setOutputFolderFolded(folderRow, !folded)));
+  items.push(menuButton("copy", "Copy path", () => copyToClipboard(folderPath + "/")));
+  return items;
+}
+
+// Output folders start folded; these are the ones opened, by run and path,
+// so they stay open when the lists redraw. Every copy of a folder (Outputs
+// tab, under the answer) opens and folds together.
+const openedOutputFolders = new Set();
+
+function isOutputFolderFolded(key) {
+  return !openedOutputFolders.has(key);
+}
+
+function outputFolderKey(f, folderPath) {
+  return `${f.task_id}/${folderPath}`;
+}
+
+function setOutputFolderFolded(folderRow, folded) {
+  if (folded) openedOutputFolders.delete(folderRow.foldKey);
+  else openedOutputFolders.add(folderRow.foldKey);
+  for (const row of document.querySelectorAll(".output-folder")) {
+    if (row.foldKey === folderRow.foldKey) applyOutputFolderFold(row);
+  }
+}
+
+// Hides the rows under a folder row (the rows after it that sit deeper)
+// while it or a folder inside it is folded.
+function applyOutputFolderFold(folderRow) {
+  const folded = isOutputFolderFolded(folderRow.foldKey);
+  folderRow.classList.toggle("folded", folded);
+  folderRow.setAttribute("aria-expanded", String(!folded));
+  const depth = Number(folderRow.style.getPropertyValue("--depth")) || 0;
+  let row = folderRow.nextElementSibling;
+  const hiddenBelow = [];
+  while (row && (Number(row.style.getPropertyValue("--depth")) || 0) > depth) {
+    hiddenBelow.push(row);
+    row = row.nextElementSibling;
+  }
+  for (const below of hiddenBelow) below.classList.toggle("folder-hidden", folded);
+  // Unfolding shows the rows again, except under a folder inside that's still folded.
+  if (!folded) {
+    for (const below of hiddenBelow) {
+      if (below.classList.contains("output-folder") && isOutputFolderFolded(below.foldKey)) applyOutputFolderFold(below);
+    }
+  }
+}
+
+// Whether a file's row is hidden by a folded folder above it.
+function isInFoldedOutputFolder(f) {
+  const folders = (f.path || f.name).split("/").slice(0, -1);
+  for (let depth = 1; depth <= folders.length; depth++) {
+    if (isOutputFolderFolded(outputFolderKey(f, folders.slice(0, depth).join("/")))) return true;
+  }
+  return false;
+}
+
+// The folder's files as one zip, named after the folder.
+async function downloadOutputFolder(folderPath, files) {
+  const entries = [];
+  for (const f of files) entries.push({ task_id: f.task_id, path: f.path });
+  try {
+    const res = await fetch("/api/outputs/zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ files: entries }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blobUrl = URL.createObjectURL(await res.blob());
+    const zipName = folderPath.split("/").pop() || "outputs";
+    clickDownload(blobUrl, `${zipName}.zip`);
+  } catch (err) {
+    addMessage("assistant", `Couldn't download ${folderPath}/: ${err.message || err}`, true);
+  }
+}
+
+// Fills a list with files as an indented tree: a row per folder at every
+// depth, then its files under it. Returns the file rows in order.
+function appendOutputTree(listEl, files) {
+  const sorted = [...files].sort(compareOutputPaths);
+  const fileRows = [];
+  let openFolders = [];
+  for (const f of sorted) {
+    const folders = (f.path || f.name).split("/").slice(0, -1);
+    let same = 0;
+    while (same < openFolders.length && same < folders.length && openFolders[same] === folders[same]) same++;
+    for (let depth = same; depth < folders.length; depth++) {
+      const folderPath = folders.slice(0, depth + 1).join("/");
+      const inFolder = [];
+      for (const other of sorted) {
+        if ((other.path || other.name).startsWith(folderPath + "/")) inFolder.push(other);
+      }
+      listEl.appendChild(buildOutputFolderRow(folders[depth], depth, folderPath, inFolder));
+    }
+    openFolders = folders;
+    const row = buildOutputFileItem(f);
+    row.style.setProperty("--depth", folders.length);
+    listEl.appendChild(row);
+    fileRows.push(row);
+  }
+  // Outermost first, so a folded parent hides everything under it.
+  for (const folderRow of listEl.querySelectorAll(".output-folder")) {
+    if (isOutputFolderFolded(folderRow.foldKey)) applyOutputFolderFold(folderRow);
+  }
+  return fileRows;
+}
+
+// The agents that write outputs, by the key the server records on each file
+// (biomni_runner._record_authors). Files from before that have no tag.
+const OUTPUT_AGENTS = {
+  task: { key: "task", label: "Task", icon: "flask" },
+  preprocess: { key: "preprocess", label: "Preprocessing", icon: "filter" },
+  assay: { key: "assay", label: "Assay", icon: "microscope" },
+  review: { key: "review", label: "Review", icon: "scale-balanced" },
+  revision: { key: "revision", label: "Revision", icon: "pen-line" },
+};
+
+function agentOfOutput(f) {
+  return OUTPUT_AGENTS[f.agent] || null;
+}
+
+// The viewer's Author line: the agent's tag for an agent key, the person
+// (with a person icon) for anything else, "Not recorded" when unknown.
+function buildAuthorValue(author) {
+  if (!author) return document.createTextNode("Not recorded");
+  const agent = OUTPUT_AGENTS[author];
+  if (agent) return buildAgentTag(agent);
+  const person = document.createElement("span");
+  person.className = "agent-tag author-human";
+  person.title = `Uploaded by ${author}`;
+  person.append(faIcon("user"), document.createTextNode(author));
+  return person;
+}
+
+// A small tag naming the agent that wrote a file.
+function buildAgentTag(agent) {
+  const tag = document.createElement("span");
+  tag.className = `agent-tag agent-${agent.key}`;
+  tag.title = `Written by the ${agent.label.toLowerCase()} agent`;
+  tag.append(faIcon(agent.icon), document.createTextNode(agent.label));
+  return tag;
+}
+
+// One output file as a row: icon, path, saved/attached status, size, and its
+// view, download, save and attach buttons. Used in the Outputs tab and under
+// each answer.
+function buildOutputFileItem(f) {
+  const li = document.createElement("li");
+  li.className = "output-item";
+  li.outputFile = f;
+  li.dataset.key = outputKey(f);
+  if (outputKey(f) === viewedOutputKey() || isViewedSavedOutput(f)) li.classList.add("previewing");
+  const icon = document.createElement("span");
+  icon.className = "output-icon";
+  icon.appendChild(faIcon(fileIconClass(f.name)));
+  const name = document.createElement("span");
+  name.className = "output-name";
+  // Just the file name: the agent tag says which stage folder it's in, and the full path is on hover.
+  name.textContent = f.name;
+  name.title = f.path || f.name;
+  const size = document.createElement("span");
+  size.className = "output-size";
+  size.textContent = formatFileSize(f.size);
+  const savedName = savedNameOfOutput(f);
+  const isAttached = savedName !== null && attached.has(savedName);
+  li.append(icon, name);
+  const agent = agentOfOutput(f);
+  if (agent) li.appendChild(buildAgentTag(agent));
+  li.append(size);
+
+  const ext = f.name.split(".").pop().toLowerCase();
+  if (VIEWABLE_EXT.has(ext)) {
+    const view = document.createElement("button");
+    view.className = "msg-file-btn";
+    view.title = `View ${f.name}`;
+    view.replaceChildren(faIcon("eye"));
+    view.addEventListener("click", () => toggleOutputPreview(f));
+    li.appendChild(view);
+  } else {
+    li.appendChild(buildNoPreviewButton(f.name));
+  }
+  li.addEventListener("click", (event) => {
+    if (event.target.closest("button, a")) return;
+    toggleOutputPreview(f);
+  });
+  const url = `/api/tasks/${f.task_id}/outputs/${f.path.split("/").map(encodeURIComponent).join("/")}`;
+  const download = document.createElement("a");
+  download.className = "msg-file-btn";
+  download.href = `${url}?dl=1`;
+  download.download = f.name;
+  download.title = `Download ${f.name}`;
+  download.replaceChildren(faIcon("download"));
+  li.appendChild(download);
+  const save = buildSaveToAppButton([f], "Save to app", true);
+  li.appendChild(save);
+  li.appendChild(buildOutputAttachButton(f, save, isAttached));
+
+  // Off for now: a ⋯ button that opens the same menu as a right-click.
+  // const more = document.createElement("button");
+  // more.type = "button";
+  // more.className = "file-more";
+  // more.title = "More actions";
+  // more.setAttribute("aria-label", `More actions for ${f.name}`);
+  // more.setAttribute("aria-haspopup", "menu");
+  // more.appendChild(faIcon("ellipsis"));
+  // more.addEventListener("click", (event) => {
+  //   event.stopPropagation();
+  //   openFileMenu(more, outputMenuItems(f, download, save));
+  // });
+  // li.appendChild(more);
+  li.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    openFileMenu(li, outputMenuItems(f, download, save), pointerOf(event));
+  });
+  return li;
+}
+
+// The same menu as a file in the Files tab (attachmentMenuItems), with Save
+// to app in place of Show in User Files until the output is saved. `download` and `save` are the
+// row's own buttons, so the menu's Download and Save to app do what they do.
+function outputMenuItems(f, download, save) {
+  const items = [];
+  const ext = f.name.split(".").pop().toLowerCase();
+  if (VIEWABLE_EXT.has(ext)) {
+    items.push(menuButton("eye", "Preview", () => toggleOutputPreview(f)));
+    items.push(menuButton("expand", "Open large", () => openPreview(f)));
+  }
+  items.push(menuButton("download", "Download", () => download.click()));
+  const savedName = savedNameOfOutput(f);
+  if (savedName !== null) {
+    items.push(menuButton("folder-open", "Show in User Files", () => showInUserFiles(savedName)));
+  } else if (!savedOutputKeys.has(outputKey(f))) {
+    items.push(menuButton("folder-plus", "Save to app", () => save.click()));
+  }
+  // Only a User File can be attached, so an unsaved output is saved first.
+  if (savedName !== null && attached.has(savedName)) {
+    items.push(menuButton("link-slash", "Detach from this chat", () => {
+      toggleAttached([savedName], false);
+      renderOutputTray();
+    }));
+  } else {
+    items.push(menuButton("paperclip", "Attach to this chat", () => attachOutput(f, save)));
+  }
+  if (f.address) {
+    items.push(menuButton("arrow-right", `Go to answer ${f.address}`, () => openAddress(f.address)));
+  }
+  items.push(menuButton("copy", "Copy name", () => copyToClipboard(f.name)));
+  return items;
+}
+
+// The row's last button: attaches the output (saving it first if needed),
+// or detaches it when it's already attached.
+function buildOutputAttachButton(f, save, isAttached) {
+  const attach = document.createElement("button");
+  attach.type = "button";
+  attach.className = "msg-file-btn output-attach";
+  attach.classList.toggle("on", isAttached);
+  attach.title = isAttached ? `Detach ${f.name} from this chat` : `Attach ${f.name} to this chat`;
+  attach.replaceChildren(faIcon("paperclip"));
+  attach.addEventListener("click", () => {
+    if (isAttached) {
+      toggleAttached([savedNameOfOutput(f)], false);
+      renderOutputTray();
+      return;
+    }
+    attachOutput(f, save);
+  });
+  return attach;
+}
+
+// Saves an output to User Files if it isn't there yet, then attaches it.
+// `save` is the row's Save to app button, so it shows the saving.
+async function attachOutput(f, save) {
+  if (savedNameOfOutput(f) === null) await saveOutputsToApp(save);
+  const savedName = savedNameOfOutput(f);
+  if (savedName === null) return; // the save failed; the button says so
+  toggleAttached([savedName], true);
+  renderOutputTray();
 }
 outputSearchEl.addEventListener("input", renderOutputTray);
 
@@ -1787,6 +2845,16 @@ function linkFileNames(container, files) {
     "g"
   );
 
+  // Inline code that is exactly a file's name, like `data-report.md`, links too.
+  for (const codeEl of container.querySelectorAll("code")) {
+    if (codeEl.closest("pre, a")) continue;
+    const file = fileByLabel.get(codeEl.textContent);
+    if (!file) continue;
+    const link = createFileLink(file, "");
+    link.replaceChildren(codeEl.cloneNode(true));
+    codeEl.replaceWith(link);
+  }
+
   // Collected first: replacing nodes during the walk would derail it.
   const textNodes = [];
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
@@ -1846,50 +2914,300 @@ new ResizeObserver(() => {
   document.documentElement.style.setProperty("--header-height", `${pageHeader.offsetHeight}px`);
 }).observe(pageHeader);
 
-// ---- appearance: task view width, kept per computer ----
-const TASK_WIDTH_KEY = "taskWidth";
-const taskWidthSelect = document.getElementById("settings-task-width");
+// ---- the trace follows the chat ----
+// While the trace is open, scrolling the chat brings the trace to the start
+// of the round on screen (the first message below the tabs). It moves only
+// when that round changes, so scrolling the trace by hand isn't undone
+// until the chat moves on, and not during a run, which follows its tail.
+let traceFollowRound = null;
+let traceFollowQueued = false;
 
+function roundOnScreen() {
+  const tabsBottom = document.querySelector(".tabs").getBoundingClientRect().bottom;
+  for (const message of messagesEl.querySelectorAll(".msg[data-address]")) {
+    if (message.getBoundingClientRect().bottom > tabsBottom) {
+      const parts = message.dataset.address.split(".");
+      return `${parts[0]}.${parts[1]}`;
+    }
+  }
+  return null;
+}
+
+function followChatInTrace() {
+  traceFollowQueued = false;
+  if (!traceEl.classList.contains("open") || runInProgress) return;
+  const round = roundOnScreen();
+  if (!round || round === traceFollowRound) return;
+  traceFollowRound = round;
+  const firstLine = stepsEl.querySelector(`[data-address^="${round}."]`);
+  if (!firstLine) return;
+  const top = stepsEl.scrollTop + firstLine.getBoundingClientRect().top - stepsEl.getBoundingClientRect().top;
+  stepsEl.scrollTop = top;
+}
+
+function queueTraceFollow() {
+  if (traceFollowQueued) return;
+  traceFollowQueued = true;
+  requestAnimationFrame(followChatInTrace);
+}
+
+window.addEventListener("scroll", queueTraceFollow, { passive: true });
+// Opening the trace goes straight to the round on screen.
+new MutationObserver(() => {
+  traceFollowRound = null;
+  queueTraceFollow();
+}).observe(traceEl, { attributes: true, attributeFilter: ["class"] });
+
+// ---- appearance: width, text and font, kept per computer ----
+const FONT_STACKS = {
+  system: '"Segoe UI", system-ui, sans-serif',
+  serif: 'ui-serif, Georgia, Cambria, "Times New Roman", serif',
+  rounded: 'ui-rounded, "SF Pro Rounded", "Segoe UI", system-ui, sans-serif',
+  humanist: 'Seravek, "Gill Sans Nova", Ubuntu, Calibri, "DejaVu Sans", source-sans-pro, sans-serif',
+  mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+};
+
+// Stretch is sized by the task-stretch class in the CSS, which leaves room
+// for the addresses and the minimap either side.
 function applyTaskWidth(width) {
-  document.documentElement.style.setProperty("--task-width", `${width}px`);
+  const stretch = width === "stretch";
+  document.documentElement.classList.toggle("task-stretch", stretch);
+  if (!stretch) document.documentElement.style.setProperty("--task-width", `${width}px`);
 }
 
-let savedTaskWidth = "760";
-try {
-  savedTaskWidth = localStorage.getItem(TASK_WIDTH_KEY) || "760";
-} catch (_) {}
-if (![...taskWidthSelect.options].some((o) => o.value === savedTaskWidth)) savedTaskWidth = "760";
-taskWidthSelect.value = savedTaskWidth;
-applyTaskWidth(savedTaskWidth);
-
-taskWidthSelect.addEventListener("change", () => {
-  applyTaskWidth(taskWidthSelect.value);
-  try { localStorage.setItem(TASK_WIDTH_KEY, taskWidthSelect.value); } catch (_) {}
-});
-
-// ---- page scroll buttons ----
-// Each button hides when the page is already at its end.
-const scrollTopButton = document.getElementById("scroll-top");
-const scrollBottomButton = document.getElementById("scroll-bottom");
-
-function updateScrollButtons() {
-  const pageBottom = document.documentElement.scrollHeight - window.innerHeight;
-  const atTop = window.scrollY < 40;
-  const atBottom = pageBottom - window.scrollY < 40;
-  scrollTopButton.classList.toggle("hidden-by-scroll", atTop);
-  scrollBottomButton.classList.toggle("hidden-by-scroll", atBottom);
+function applyTextSize(scale) {
+  document.documentElement.style.setProperty("--text-scale", scale);
 }
 
-scrollTopButton.addEventListener("click", () => {
-  window.scrollTo({ top: 0, behavior: "smooth" });
+function applyLineHeight(lineHeight) {
+  document.documentElement.style.setProperty("--msg-line-height", lineHeight);
+}
+
+function applyFont(name) {
+  document.documentElement.style.setProperty("--app-font", FONT_STACKS[name]);
+}
+
+const APPEARANCE_SETTINGS = [
+  { key: "taskWidth", selectId: "settings-task-width", fallback: "760", apply: applyTaskWidth },
+  { key: "textSize", selectId: "settings-text-size", fallback: "1", apply: applyTextSize },
+  { key: "lineHeight", selectId: "settings-line-height", fallback: "1.65", apply: applyLineHeight },
+  { key: "font", selectId: "settings-font", fallback: "system", apply: applyFont },
+];
+
+function setUpAppearanceSetting(setting) {
+  const select = document.getElementById(setting.selectId);
+  let saved = null;
+  try {
+    saved = localStorage.getItem(setting.key);
+  } catch (_) {}
+  const isKnownOption = [...select.options].some((o) => o.value === saved);
+  if (!isKnownOption) saved = setting.fallback;
+  select.value = saved;
+  setting.apply(saved);
+
+  select.addEventListener("change", () => {
+    setting.apply(select.value);
+    try { localStorage.setItem(setting.key, select.value); } catch (_) {}
+  });
+}
+
+for (const setting of APPEARANCE_SETTINGS) {
+  setUpAppearanceSetting(setting);
+}
+
+// ---- minimap ----
+// The chat in miniature, right of main: a copy of #messages scaled down to
+// the map's width, with a box marking what's on screen. It works as a
+// scrollbar (see the pointer handlers below). When the chat is taller than
+// the map, the copy slides along with the page, like a code editor's minimap.
+const minimapEl = document.getElementById("minimap");
+const minimapPage = document.getElementById("minimap-page");
+const minimapViewEl = document.getElementById("minimap-view");
+const mainEl = document.querySelector("main");
+const MINIMAP_MIN_WIDTH = 48;
+// Body text in the map: this many pixels on screen, set at
+// MINIMAP_TEXT_SET_PX before the zoom. That has to stay under 9: WebKit
+// draws text set at 9px or more no smaller than 9px, zoom or not.
+const MINIMAP_TEXT_PX = 6;
+const MINIMAP_TEXT_SET_PX = 8.5;
+let minimapScale = 0.1;
+let minimapContentHeight = 0;
+// Where each message sits, top and height, in the chat and in the copy, each
+// from its own top edge. The copy is laid out tighter than the chat, so a
+// point maps message by message rather than by one ratio.
+let minimapChatSpans = [];
+let minimapCopySpans = [];
+let minimapQueued = false;
+
+function drawMinimap() {
+  minimapQueued = false;
+  const shown = messagesEl.offsetParent !== null && messagesEl.querySelector(".msg") !== null;
+  minimapEl.hidden = !shown;
+  if (!shown) return;
+  const mainRect = mainEl.getBoundingClientRect();
+  // Full height: from the header's bottom edge to the window's (the tabs
+  // only span main, so nothing's in the way).
+  const top = pageHeader.getBoundingClientRect().bottom;
+  const height = Math.max(window.innerHeight - top, 40);
+  // At the right of the column between main's right border and the
+  // window's edge, filling it up to the width the CSS gives.
+  const columnWidth = window.innerWidth - mainRect.right;
+  minimapEl.style.width = "";
+  const width = Math.min(minimapEl.offsetWidth, columnWidth);
+  if (width < MINIMAP_MIN_WIDTH) {
+    minimapEl.hidden = true;
+    return;
+  }
+  const left = window.innerWidth - width;
+  minimapEl.style.width = `${width}px`;
+  minimapEl.style.left = `${left}px`;
+  minimapEl.style.top = `${top}px`;
+  minimapEl.style.height = `${height}px`;
+
+  // The zoom follows from the text size, and the copy is laid out at
+  // whatever width that zoom turns into the map's width.
+  minimapScale = MINIMAP_TEXT_PX / MINIMAP_TEXT_SET_PX;
+  // The copy has no ids, so nothing on the page finds it instead of the chat.
+  const copy = messagesEl.cloneNode(true);
+  copy.removeAttribute("id");
+  for (const element of copy.querySelectorAll("[id]")) element.removeAttribute("id");
+  // Only the prompts and answers themselves, and an answer's file list,
+  // which becomes its file names below. Everything else in or between the
+  // bubbles is left out.
+  for (const child of [...copy.children]) {
+    if (!child.classList.contains("msg")) child.remove();
+  }
+  for (const message of copy.children) {
+    for (const part of [...message.children]) {
+      if (!part.classList.contains("msg-content") && !part.classList.contains("msg-files")) part.remove();
+    }
+  }
+  // A code block stays as the code itself in tiny print.
+  for (const codeBlock of copy.querySelectorAll("pre")) {
+    const row = document.createElement("div");
+    row.className = "minimap-code-row";
+    codeBlock.replaceWith(row);
+    row.appendChild(codeBlock);
+  }
+  // An answer's file list becomes just the file names: its buttons and sizes
+  // are noise here, and set too large for the map anyway.
+  for (const fileList of copy.querySelectorAll(".msg-files")) {
+    const names = [];
+    for (const nameEl of fileList.querySelectorAll(".msg-file-name")) names.push(nameEl.textContent);
+    const row = document.createElement("div");
+    row.className = "minimap-files-row";
+    const label = document.createElement("span");
+    label.textContent = names.join(", ");
+    row.appendChild(label);
+    fileList.replaceWith(row);
+  }
+  // Nothing in it is clickable or reachable with Tab; the map takes the pointer.
+  copy.inert = true;
+  copy.style.width = `${width / minimapScale}px`;
+  // zoom, not a transform: the copy is laid out again at the small size, so
+  // its text is drawn sharp instead of shrunk from a full-size picture.
+  copy.style.zoom = String(minimapScale);
+  // One screen pixel, for the lengths in #minimap-page's CSS.
+  copy.style.setProperty("--px", `${1 / minimapScale}px`);
+  minimapPage.replaceChildren(copy);
+  minimapContentHeight = copy.getBoundingClientRect().height;
+  minimapChatSpans = messageSpans(messagesEl);
+  minimapCopySpans = messageSpans(copy);
+  slideMinimap();
+}
+
+function messageSpans(container) {
+  const containerTop = container.getBoundingClientRect().top;
+  const spans = [];
+  for (const message of container.querySelectorAll(":scope > .msg")) {
+    const rect = message.getBoundingClientRect();
+    spans.push({ top: rect.top - containerTop, height: rect.height });
+  }
+  return spans;
+}
+
+// A height in the chat (from #messages' top) to the same spot in the copy:
+// the same share of the same message. In a gap between messages, the top
+// of the next one.
+function mapChatY(chatY) {
+  for (let index = 0; index < minimapChatSpans.length; index += 1) {
+    const chatSpan = minimapChatSpans[index];
+    const copySpan = minimapCopySpans[index];
+    if (!copySpan) break;
+    if (chatY > chatSpan.top + chatSpan.height) continue;
+    const share = Math.min(Math.max((chatY - chatSpan.top) / Math.max(chatSpan.height, 1), 0), 1);
+    return copySpan.top + share * copySpan.height;
+  }
+  return minimapContentHeight;
+}
+
+// On scroll the copy slides in step with the page (none at the top, all the
+// overflow at the bottom) and the view lines follow what's on screen.
+function slideMinimap() {
+  if (minimapEl.hidden) return;
+  const messagesRect = messagesEl.getBoundingClientRect();
+  const tabsBottom = document.querySelector(".tabs").getBoundingClientRect().bottom;
+  const visibleTop = tabsBottom - messagesRect.top;
+  const visibleBottom = window.innerHeight - messagesRect.top;
+  const travel = Math.max(messagesRect.height - (visibleBottom - visibleTop), 1);
+  const progress = Math.min(Math.max(visibleTop / travel, 0), 1);
+  const overflow = Math.max(minimapContentHeight - minimapEl.clientHeight, 0);
+  const offset = overflow * progress;
+  minimapPage.style.transform = `translateY(${-offset}px)`;
+  const lineTop = mapChatY(visibleTop) - offset;
+  const lineBottom = mapChatY(visibleBottom) - offset;
+  minimapViewEl.style.top = `${lineTop}px`;
+  minimapViewEl.style.height = `${Math.max(lineBottom - lineTop, 2)}px`;
+}
+
+function queueMinimap() {
+  if (minimapQueued) return;
+  minimapQueued = true;
+  requestAnimationFrame(drawMinimap);
+}
+
+// The map works as a scrollbar: the white box is the thumb. Press on it and
+// drag to scroll; press anywhere else to jump there (the box centres on the
+// pointer), then keep dragging. A drag moves the page in proportion, as a
+// scrollbar's thumb does, so the box stays under the pointer.
+let minimapDragY = null;
+
+function minimapScrollRange() {
+  return document.documentElement.scrollHeight - window.innerHeight;
+}
+
+minimapEl.addEventListener("pointerdown", (event) => {
+  event.preventDefault(); // no text selection, no links in the copy
+  minimapEl.setPointerCapture(event.pointerId);
+  minimapDragY = event.clientY;
+  const box = minimapViewEl.getBoundingClientRect();
+  if (event.clientY >= box.top && event.clientY <= box.bottom) return;
+  const map = minimapEl.getBoundingClientRect();
+  const track = Math.max(map.height - box.height, 1);
+  const share = Math.min(Math.max((event.clientY - map.top - box.height / 2) / track, 0), 1);
+  window.scrollTo({ top: share * minimapScrollRange() });
 });
-scrollBottomButton.addEventListener("click", () => {
-  window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+minimapEl.addEventListener("pointermove", (event) => {
+  if (minimapDragY === null) return;
+  const moved = event.clientY - minimapDragY;
+  minimapDragY = event.clientY;
+  const box = minimapViewEl.getBoundingClientRect();
+  const track = Math.max(minimapEl.clientHeight - box.height, 1);
+  window.scrollBy({ top: (moved * minimapScrollRange()) / track });
 });
-window.addEventListener("scroll", updateScrollButtons, { passive: true });
-window.addEventListener("resize", updateScrollButtons);
-new ResizeObserver(updateScrollButtons).observe(document.body);
-updateScrollButtons();
+function endMinimapDrag() {
+  minimapDragY = null;
+}
+minimapEl.addEventListener("pointerup", endMinimapDrag);
+minimapEl.addEventListener("pointercancel", endMinimapDrag);
+window.addEventListener("scroll", slideMinimap, { passive: true });
+window.addEventListener("resize", queueMinimap);
+new ResizeObserver(queueMinimap).observe(messagesEl);
+new MutationObserver(queueMinimap).observe(messagesEl, { childList: true });
+// Switching tabs shows or hides the chat without resizing it.
+new MutationObserver(queueMinimap).observe(document.getElementById("tab-task"), {
+  attributes: true, attributeFilter: ["class"],
+});
 
 // ---- example and follow-up prompts ----
 // A click only fills the prompt; it never starts a run.
@@ -1997,14 +3315,47 @@ function refreshCitations() {
     if (chatId !== currentChatId) return; // the user moved on meanwhile
     chatCitations = found;
     renderCitations();
+    loadCitationTitles(chatId);
   }, 300);
+}
+
+// Papers are found by identifier, so their titles are looked up afterwards
+// (online, cached by the server) and fill in once they arrive.
+const PAPER_ID_PREFIXES = ["pmid:", "pmc:", "doi:", "arxiv:"];
+const citationTitles = new Map();
+
+async function loadCitationTitles(chatId) {
+  const ids = [];
+  for (const c of chatCitations) {
+    if (citationTitles.has(c.id)) continue;
+    if (PAPER_ID_PREFIXES.some((prefix) => c.id.startsWith(prefix))) ids.push(c.id);
+  }
+  if (!ids.length) return;
+  let titles = {};
+  try {
+    const res = await fetch("/api/citations/titles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    });
+    if (res.ok) titles = (await res.json()).titles;
+  } catch { return; /* offline: the cards keep their identifiers */ }
+  for (const [id, title] of Object.entries(titles)) citationTitles.set(id, title);
+  if (chatId === currentChatId && Object.keys(titles).length) renderCitations();
 }
 
 function renderCitations() {
   citationBadgeEl.textContent = chatCitations.length || "";
   const term = citationSearchEl.value.trim().toLowerCase();
-  const visible = chatCitations.filter((c) => !term || JSON.stringify(c).toLowerCase().includes(term));
-  citationCountEl.textContent = chatCitations.length ? `${visible.length} of ${chatCitations.length} citations` : "";
+  const visible = chatCitations.filter((c) => {
+    if (!term) return true;
+    const text = JSON.stringify(c) + (citationTitles.get(c.id) || "");
+    return text.toLowerCase().includes(term);
+  });
+  // The sections count what's shown; this line only says what a search hid.
+  citationCountEl.textContent = term && chatCitations.length
+    ? `${visible.length} of ${chatCitations.length} citations`
+    : "";
   citationListEl.replaceChildren();
   if (!visible.length) {
     const li = document.createElement("li");
@@ -2013,53 +3364,329 @@ function renderCitations() {
     citationListEl.appendChild(li);
     return;
   }
-  for (const c of visible) {
-    const li = document.createElement("li");
-    li.className = "citation-item";
-    const head = document.createElement("div");
-    head.className = "citation-head";
-    // A data lake file is on this machine, so it has no link to open.
-    const link = document.createElement(c.url ? "a" : "span");
-    link.className = "citation-link";
-    if (c.url) {
-      link.href = c.url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-    }
-    link.textContent = c.label;
-    const kind = document.createElement("span");
-    kind.className = "citation-kind";
-    kind.textContent = c.kind;
-    head.append(link, kind);
-    if (c.in_answer) {
-      const cited = document.createElement("span");
-      cited.className = "citation-cited";
-      cited.textContent = "In an answer";
-      head.appendChild(cited);
-    }
-    li.appendChild(head);
-    if (c.description) {
-      const description = document.createElement("div");
-      description.className = "citation-description";
-      description.textContent = c.description;
-      li.appendChild(description);
-    }
-    for (const u of c.uses) {
-      const use = document.createElement("div");
-      use.className = "citation-use";
-      const where = document.createElement("b");
-      where.textContent = u.where;
-      use.appendChild(where);
-      if (u.prompt) use.append(` · asked: "${u.prompt.slice(0, 80)}${u.prompt.length > 80 ? "…" : ""}"`);
-      const excerpt = document.createElement("q");
-      excerpt.textContent = u.excerpt;
-      use.appendChild(excerpt);
-      li.appendChild(use);
-    }
-    citationListEl.appendChild(li);
+  // Two sections: sources an answer cites, then those only seen in a trace.
+  const cited = visible.filter((c) => c.in_answer);
+  const traceOnly = visible.filter((c) => !c.in_answer);
+  appendCitationSection("Cited in answers", cited);
+  appendCitationSection("Only in traces", traceOnly);
+}
+
+function appendCitationSection(title, citations) {
+  if (!citations.length) return;
+  const heading = document.createElement("li");
+  heading.className = "citation-section";
+  heading.textContent = `${title} · ${citations.length}`;
+  citationListEl.appendChild(heading);
+  for (const c of citations) citationListEl.appendChild(buildCitationCard(c));
+}
+
+function buildCitationCard(c) {
+  const li = document.createElement("li");
+  li.className = "citation-item";
+  const head = document.createElement("div");
+  head.className = "citation-head";
+  const kind = document.createElement("span");
+  kind.className = "citation-kind";
+  kind.textContent = c.kind;
+  // A data lake file is on this machine, so it has no link to open.
+  const link = document.createElement(c.url ? "a" : "span");
+  link.className = "citation-link";
+  link.textContent = c.label;
+  if (c.url) {
+    link.href = c.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.title = `Open ${c.url}`;
+    link.append(" ", faIcon("arrow-up-right-from-square"));
   }
+  head.append(kind, link);
+  const title = citationTitles.get(c.id);
+  if (title) {
+    const titleEl = document.createElement("div");
+    titleEl.className = "citation-title";
+    titleEl.textContent = title;
+    li.appendChild(titleEl);
+  }
+  li.appendChild(head);
+  if (c.description) {
+    const description = document.createElement("div");
+    description.className = "citation-description";
+    description.textContent = c.description;
+    li.appendChild(description);
+  }
+  // Where it appeared, as addresses. The words around it and the question
+  // asked show on hover.
+  const inAnswers = [];
+  const inTraces = [];
+  for (const u of c.uses) {
+    if (!u.address) continue;
+    if (u.where === "Cited in the answer") inAnswers.push(u);
+    else inTraces.push(u);
+  }
+  li.appendChild(buildCitationPlaces("Answers", inAnswers));
+  li.appendChild(buildCitationPlaces("Trace", inTraces));
+  return li;
 }
 citationSearchEl.addEventListener("input", renderCitations);
+
+function buildCitationPlaces(label, uses) {
+  const line = document.createElement("div");
+  line.className = "citation-places";
+  if (!uses.length) {
+    line.hidden = true;
+    return line;
+  }
+  const labelEl = document.createElement("span");
+  labelEl.className = "citation-places-label";
+  labelEl.textContent = label;
+  line.appendChild(labelEl);
+  for (const u of uses) {
+    const link = buildAddressLink(u.address);
+    let tip = `${u.where}: "${u.excerpt}"`;
+    if (u.prompt) tip += `\nAsked: ${u.prompt}`;
+    link.title = tip;
+    line.appendChild(link);
+  }
+  return line;
+}
+
+// An address in a list (an output, a citation): chat.round.step as a link that
+// opens the chat at that message, or the trace at that step.
+function buildAddressLink(address) {
+  const link = document.createElement("button");
+  link.type = "button";
+  link.className = "address-link";
+  link.textContent = address;
+  link.title = `Go to ${address}`;
+  link.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openAddress(address);
+  });
+  addAddressContextMenu(link, address);
+  return link;
+}
+
+// Right-click on an address anywhere in a list: the same menu as the
+// labels beside messages. It takes over from the row's own menu.
+function addAddressContextMenu(element, address) {
+  element.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openFileMenu(element, addressMenuItems(element, address, null), pointerOf(event));
+  });
+}
+
+// ---- "Attached x" / "Detached y": the files that changed with a message ----
+// The server records the change right after the user's message
+// (chat_store.record_attachment_change); it shows just above that message.
+function buildAttachmentChangeLine(change) {
+  const line = el("div", "attachment-change");
+  line.appendChild(faIcon("paperclip"));
+  const parts = [];
+  if (change.attached && change.attached.length) {
+    parts.push(["Attached", change.attached, "attached"]);
+  }
+  if (change.detached && change.detached.length) {
+    parts.push(["Detached", change.detached, "detached"]);
+  }
+  for (const [label, names, kind] of parts) {
+    const part = el("span", `attachment-change-part ${kind}`);
+    part.appendChild(el("span", "attachment-change-label", label));
+    for (const name of names) {
+      const nameEl = el("span", "attachment-change-name", name);
+      nameEl.title = name;
+      part.appendChild(nameEl);
+    }
+    line.appendChild(part);
+  }
+  return line;
+}
+
+function showSavedAttachmentChange(content) {
+  let change = null;
+  try {
+    change = JSON.parse(content);
+  } catch {
+    return; // an unreadable marker is left out rather than shown broken
+  }
+  const line = buildAttachmentChangeLine(change);
+  const userMessages = messagesEl.querySelectorAll(".msg.user");
+  const lastUserMessage = userMessages[userMessages.length - 1];
+  if (lastUserMessage) lastUserMessage.before(line);
+  else messagesEl.appendChild(line);
+}
+
+// Gives a message its address and margin label, once.
+function labelMessage(div, address, ts) {
+  if (!address || div.dataset.address) return;
+  div.dataset.address = address;
+  div.prepend(buildAddressTag("turn-index", address, ts));
+}
+
+// A message's address, chat.round.step (chat_store.py), as a small tag: the
+// margin label beside a message or the number on a trace line. It shows the
+// whole address; hovering adds the time and clicking copies it.
+function buildAddressTag(className, address, ts) {
+  const tag = document.createElement("span");
+  tag.className = className;
+  tag.textContent = address;
+  let title = `${address}, click to copy`;
+  if (ts) title = `${address} · ${new Date(ts * 1000).toLocaleString()}, click to copy`;
+  tag.title = title;
+  tag.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    await copyToClipboard(address);
+    tag.classList.add("copied");
+    setTimeout(() => tag.classList.remove("copied"), 1200);
+  });
+  tag.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openFileMenu(tag, addressMenuItems(tag, address, ts), pointerOf(event));
+  });
+  return tag;
+}
+
+// ---- bookmarks: addresses saved from an address tag's right-click menu ----
+
+const BOOKMARKS_KEY = "biomni.bookmarks";
+const bookmarkListEl = document.getElementById("bookmark-list");
+
+function loadBookmarks() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(BOOKMARKS_KEY) || "[]");
+    if (Array.isArray(saved)) return saved;
+  } catch {
+    /* blocked or broken storage: start with none */
+  }
+  return [];
+}
+
+function saveBookmarks(bookmarks) {
+  try {
+    localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(bookmarks));
+  } catch {
+    /* blocked storage: the bookmark lasts until the page reloads */
+  }
+}
+
+let bookmarks = loadBookmarks();
+
+function isBookmarked(address) {
+  return bookmarks.some((b) => b.address === address);
+}
+
+// A bookmark's label: the start of the message's text.
+function bookmarkSnippet(tag) {
+  const message = tag.closest("[data-address]");
+  if (!message) return "";
+  const content = message.querySelector(".msg-content");
+  if (!content) return "";
+  // Prefer the first heading or paragraph; a table's cells run together into noise.
+  const firstBlock = content.querySelector("h1, h2, h3, h4, p, li");
+  const source = firstBlock || content;
+  let text = source.textContent.replace(/\s+/g, " ").trim();
+  if (text.length > 80) text = text.slice(0, 80) + "…";
+  return text;
+}
+
+function addBookmark(tag, address, ts) {
+  if (isBookmarked(address)) return;
+  bookmarks.unshift({
+    address,
+    snippet: bookmarkSnippet(tag),
+    ts: ts || null,
+    saved: Date.now(),
+  });
+  saveBookmarks(bookmarks);
+  renderBookmarks();
+}
+
+function removeBookmark(address) {
+  bookmarks = bookmarks.filter((b) => b.address !== address);
+  saveBookmarks(bookmarks);
+  renderBookmarks();
+}
+
+// Right-click on any address: copy it, or keep it in the bookmarks.
+function addressMenuItems(tag, address, ts) {
+  const items = [menuButton("copy", "Copy address", () => copyToClipboard(address))];
+  if (isBookmarked(address)) {
+    items.push(menuButton("bookmark", "Remove from bookmarks", () => removeBookmark(address)));
+  } else {
+    items.push(menuButton("bookmark", "Save to bookmarks", () => addBookmark(tag, address, ts)));
+  }
+  return items;
+}
+
+const BOOKMARKS_COLLAPSED_KEY = "biomni.bookmarksCollapsed";
+const bookmarksSectionEl = document.getElementById("bookmarks");
+const bookmarksToggleEl = bookmarksSectionEl.querySelector(".bookmarks-title");
+
+function setBookmarksCollapsed(collapsed) {
+  bookmarksSectionEl.classList.toggle("collapsed", collapsed);
+  bookmarksToggleEl.setAttribute("aria-expanded", String(!collapsed));
+}
+
+try {
+  setBookmarksCollapsed(localStorage.getItem(BOOKMARKS_COLLAPSED_KEY) === "1");
+} catch (_) {}
+
+bookmarksToggleEl.addEventListener("click", () => {
+  const collapsed = !bookmarksSectionEl.classList.contains("collapsed");
+  setBookmarksCollapsed(collapsed);
+  try {
+    localStorage.setItem(BOOKMARKS_COLLAPSED_KEY, collapsed ? "1" : "0");
+  } catch (_) {}
+});
+
+function renderBookmarks() {
+  if (!bookmarkListEl) return;
+  bookmarkListEl.replaceChildren();
+  bookmarksSectionEl.hidden = bookmarks.length === 0;
+  bookmarksSectionEl.querySelector(".bookmark-count").textContent = bookmarks.length;
+  for (const bookmark of bookmarks) {
+    const li = document.createElement("li");
+    li.tabIndex = 0;
+    li.title = `${bookmark.address}, click to open`;
+
+    const icon = faIcon("bookmark");
+    const label = document.createElement("span");
+    label.className = "bookmark-label";
+    label.textContent = bookmark.snippet || bookmark.address;
+    const addr = document.createElement("span");
+    addr.className = "bookmark-address";
+    addr.textContent = bookmark.address;
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "bookmark-remove";
+    remove.title = "Remove bookmark";
+    remove.setAttribute("aria-label", "Remove bookmark");
+    remove.appendChild(faIcon("xmark"));
+    remove.addEventListener("click", (event) => {
+      event.stopPropagation();
+      removeBookmark(bookmark.address);
+    });
+
+    li.addEventListener("click", () => openAddress(bookmark.address));
+    li.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") openAddress(bookmark.address);
+    });
+    li.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      openFileMenu(li, [
+        menuButton("arrow-right", "Open", () => openAddress(bookmark.address)),
+        menuButton("copy", "Copy address", () => copyToClipboard(bookmark.address)),
+        menuSeparator(),
+        menuButton("trash", "Remove from bookmarks", () => removeBookmark(bookmark.address), { danger: true }),
+      ], pointerOf(event));
+    });
+
+    li.append(icon, label, addr, remove);
+    bookmarkListEl.appendChild(li);
+  }
+}
 
 function addMessage(role, text, isError = false, files = [], ts = null, msgId = null, options = {}) {
   if (role === "assistant") refreshCitations();
@@ -2073,9 +3700,10 @@ function addMessage(role, text, isError = false, files = [], ts = null, msgId = 
     markdownBody = renderMarkdown(text, files);
   }
   if (markdownBody) {
+    markdownBody.classList.add("msg-content");
     div.appendChild(markdownBody);
   } else {
-    div.textContent = text;
+    div.appendChild(buildMessageContent(text));
   }
   if (role === "user") {
     lastUserPrompt = text;
@@ -2101,10 +3729,12 @@ function addMessage(role, text, isError = false, files = [], ts = null, msgId = 
       btns.appendChild(rewind);
     }
 
-    div.appendChild(btns);
+    // First, so it sits at the bubble's top-left corner (see .msg-btns).
+    div.prepend(btns);
   }
+  labelMessage(div, options.address, ts);
   if (files && files.length) {
-    registerOutputFiles(files, lastUserPrompt, ts);
+    registerOutputFiles(files, lastUserPrompt, ts, options.address);
   }
   if (role === "assistant") {
     const copy = document.createElement("button");
@@ -2123,11 +3753,33 @@ function addMessage(role, text, isError = false, files = [], ts = null, msgId = 
     const actions = document.createElement("div");
     actions.className = "msg-actions";
     actions.appendChild(copy);
-    if (!isError && !options.stopped) actions.appendChild(buildSaveLeadButton(text));
+    const flag = isError || options.stopped ? null : options.flag;
+    const flaggedFindings = flag ? flag.findings : [];
+    if (!isError && !options.stopped) {
+      // A flagged answer already lists its findings below, so asking again is moot.
+      if (flaggedFindings.length === 0) {
+        actions.appendChild(buildSuggestFindingsButton(text, options.address, actions));
+      }
+      actions.appendChild(buildSaveLeadButton(text, options.address));
+    }
+    if (flag && flag.verdict !== "routine") div.appendChild(buildAnswerFlag(flag));
     div.appendChild(actions);
+    const stages = isError || options.stopped ? [] : options.stages || [];
+    if (markdownBody && (stages.length || flaggedFindings.length)) {
+      const findingsBox = flaggedFindings.length
+        ? buildFindingSuggestions(flaggedFindings, text, options.address)
+        : null;
+      buildAnswerTabs(div, markdownBody, stages, findingsBox, flaggedFindings.length, files);
+    } else if (flaggedFindings.length) {
+      div.appendChild(buildFindingSuggestions(flaggedFindings, text, options.address));
+    }
   }
-  // Files go last, below the copy and lead buttons.
+  // Files go last, below the copy and lead buttons. Only the newest answer's
+  // files stay open; earlier ones fold down to their names.
   if (files && files.length) {
+    for (const olderBox of messagesEl.querySelectorAll(".msg-files:not(.folded)")) {
+      setMessageFilesFolded(olderBox, true);
+    }
     div.appendChild(buildMessageFiles(files));
   }
   messagesEl.appendChild(div);
@@ -2136,6 +3788,90 @@ function addMessage(role, text, isError = false, files = [], ts = null, msgId = 
     div.scrollIntoView({ block: "end" });
   }
   return div;
+}
+
+// An answer the checking agents worked on gets tabs: the answer first, then
+// one per agent in the order they ran, then the flagged findings. Each tab's
+// dot carries its verdict, so a pass needs no click.
+const STAGE_STATUS_TEXT = { passed: "passed", flagged: "flagged", blocked: "blocked", failed: "didn't finish" };
+
+function buildAnswerTabs(div, answerBody, stages, findingsBox, findingsCount, files) {
+  const bar = el("div", "answer-tabs");
+  bar.setAttribute("role", "tablist");
+  const panels = [];
+  const answerPanel = el("div", "answer-panel");
+  answerBody.replaceWith(answerPanel);
+  answerPanel.appendChild(answerBody);
+
+  const notices = el("div", "answer-tab-notices");
+  for (const stage of stages) {
+    if (stage.status === "passed") continue;
+    const line = el("button", `answer-tab-notice ${stage.status}`, `${stage.label}: ${stage.summary}`);
+    line.type = "button";
+    line.addEventListener("click", () => select(stage.key));
+    notices.appendChild(line);
+  }
+  if (notices.childElementCount) answerPanel.prepend(notices);
+
+  function addTab(key, label, panel, status) {
+    const tab = el("button", "answer-tab");
+    tab.type = "button";
+    tab.setAttribute("role", "tab");
+    tab.dataset.key = key;
+    if (status) {
+      const dot = el("span", `answer-tab-dot ${status}`);
+      dot.title = STAGE_STATUS_TEXT[status] || status;
+      tab.appendChild(dot);
+    }
+    tab.appendChild(document.createTextNode(label));
+    tab.addEventListener("click", () => select(key));
+    bar.appendChild(tab);
+    panel.dataset.key = key;
+    panels.push(panel);
+  }
+
+  // The panels share one box as tall as the tallest of them (see .answer-panels).
+  const panelsBox = el("div", "answer-panels");
+
+  function select(key) {
+    for (const tab of bar.children) {
+      const on = tab.dataset.key === key;
+      tab.classList.toggle("active", on);
+      tab.setAttribute("aria-selected", on ? "true" : "false");
+    }
+    for (const panel of panels) panel.hidden = panel.dataset.key !== key;
+  }
+
+  addTab("answer", "Answer", answerPanel, null);
+  // Panels fade in on a tab click, not when the chat first draws them.
+  bar.addEventListener("click", () => panelsBox.classList.add("switched"), { capture: true });
+  for (const stage of stages) {
+    const panel = el("div", "answer-panel stage-panel");
+    panel.appendChild(el("p", `stage-summary ${stage.status}`, stage.summary));
+    if (stage.report) panel.appendChild(renderMarkdown(stage.report, files));
+    addTab(stage.key, stage.label, panel, stage.status);
+  }
+  if (findingsBox) {
+    const panel = el("div", "answer-panel findings-panel");
+    // The promising/interesting verdict belongs with the findings, not the answer.
+    const verdictLine = div.querySelector(":scope > .answer-flag");
+    if (verdictLine) panel.appendChild(verdictLine);
+    panel.appendChild(findingsBox);
+    addTab("findings", `Findings (${findingsCount})`, panel, null);
+  }
+  answerPanel.before(bar);
+  bar.after(panelsBox);
+  for (const panel of panels) panelsBox.appendChild(panel);
+  select("answer");
+}
+
+// The prompt or answer itself, apart from the buttons, labels and lists
+// around it in its bubble. The minimap keeps only this (and file names).
+function buildMessageContent(text) {
+  const content = document.createElement("span");
+  content.className = "msg-content";
+  content.textContent = text;
+  return content;
 }
 
 // A question the agent asked mid-run (ask_user), or the user's reply to it.
@@ -2152,15 +3888,17 @@ function addTurnMessage(kind, text, key = null, options = {}) {
     label.append(faIcon("circle-question"), document.createTextNode("The agent needs your input"));
     const body = renderMarkdown(text, []);
     if (body) {
+      body.classList.add("msg-content");
       div.append(label, body);
     } else {
-      div.append(label, document.createTextNode(text));
+      div.append(label, buildMessageContent(text));
     }
   } else {
     div.className = "msg user answer";
-    div.textContent = text;
+    div.appendChild(buildMessageContent(text));
   }
   if (key) div.dataset.runTurn = key;
+  labelMessage(div, options.address, options.ts);
   const thinkingShown = thinkingEl.parentNode === messagesEl;
   messagesEl.insertBefore(div, thinkingShown ? thinkingEl : null);
   if (!options.noScroll && (kind === "answer" || wasNearBottom)) {
@@ -2177,7 +3915,31 @@ function forgetRunTurnKeys() {
   }
 }
 
-async function selectChat(chatId) {
+// Scrolls the chat now, again after layout and once each image has loaded,
+// since rendered answers keep growing after they're added. A later call
+// cancels the earlier one's retries, so opening an address in a chat that
+// is still opening at its bottom ends at the address.
+let chatScrollGeneration = 0;
+
+function keepChatScrolled(scroll) {
+  chatScrollGeneration += 1;
+  const generation = chatScrollGeneration;
+  const scrollIfLatest = () => {
+    if (generation === chatScrollGeneration) scroll();
+  };
+  scrollIfLatest();
+  requestAnimationFrame(() => requestAnimationFrame(scrollIfLatest));
+  for (const img of messagesEl.querySelectorAll("img")) {
+    if (!img.complete) img.addEventListener("load", scrollIfLatest, { once: true });
+  }
+}
+
+// Opens a chat at its latest message.
+function scrollChatToBottom() {
+  keepChatScrolled(() => window.scrollTo(0, document.documentElement.scrollHeight));
+}
+
+async function selectChat(chatId, options = {}) {
   try {
     const res = await fetch(`/api/chats/${chatId}`);
     if (!res.ok) throw new Error("unknown chat");
@@ -2199,24 +3961,26 @@ async function selectChat(chatId) {
     let replayedAnswers = 0;
     for (const m of chat.messages) {
       if (m.role === "trace") {
-        traceLine("agent", m.content, m.created); // replay into the terminal panel
+        traceLine("agent", m.content, m.created, m.address); // replay into the terminal panel
       } else if (m.role === "run_start" || m.role === "run_end") {
-        traceLine(m.role, m.content, m.created); // run boundary markers
+        traceLine(m.role, m.content, m.created, m.address); // run boundary markers
         if (m.role === "run_start") {
           forgetRunTurnKeys();
           replayedQuestions = 0;
           replayedAnswers = 0;
         }
+      } else if (m.role === "attachments") {
+        showSavedAttachmentChange(m.content);
       } else if (m.role === "question") {
-        addTurnMessage("question", m.content, `q${replayedQuestions}`, { noScroll: true });
+        addTurnMessage("question", m.content, `q${replayedQuestions}`, { noScroll: true, address: m.address, ts: m.created });
         replayedQuestions += 1;
       } else if (m.role === "answer") {
-        addTurnMessage("answer", m.content, `a${replayedAnswers}`, { noScroll: true });
+        addTurnMessage("answer", m.content, `a${replayedAnswers}`, { noScroll: true, address: m.address, ts: m.created });
         replayedAnswers += 1;
       } else if (m.content === `[error] ${STOPPED_ERROR_TEXT}`) {
-        addMessage(m.role, "Stopped by user", false, m.files, m.created, m.id, { noScroll: true, stopped: true });
+        addMessage(m.role, "Stopped by user", false, m.files, m.created, m.id, { noScroll: true, stopped: true, address: m.address });
       } else {
-        addMessage(m.role, m.content, m.content.startsWith("[error]"), m.files, m.created, m.id, { noScroll: true });
+        addMessage(m.role, m.content, m.content.startsWith("[error]"), m.files, m.created, m.id, { noScroll: true, address: m.address, flag: m.flag, stages: m.stages });
       }
     }
     if (messagesEl.children.length === 0) renderEmptyState();
@@ -2254,10 +4018,11 @@ async function selectChat(chatId) {
     } catch {
       /* active-task lookup is best-effort */
     }
-    document.querySelector('.tabs button[data-tab="task"]').click();
-    // After the click: nothing scrolls while the Task tab is hidden.
-    const lastMessage = messagesEl.lastElementChild;
-    if (lastMessage) lastMessage.scrollIntoView({ block: "end" });
+    if (!options.stayOnTab) {
+      document.querySelector('.tabs button[data-tab="task"]').click();
+      // After the click: nothing scrolls while the Task tab is hidden.
+      scrollChatToBottom();
+    }
     closeSidebar();
     refreshChats();
   } catch {
@@ -2326,7 +4091,7 @@ const APP_LEVEL_BUTTONS = {
 
 const APP_LEVEL_TITLES = {
   about: "About Biomni",
-  leads: "Leads",
+  leads: "Findings",
   files: "User Files",
   spending: "Account spending",
   integrity: "Integrity",
@@ -2364,13 +4129,19 @@ function updateTaskStatus() {
 
 document.getElementById("task-status").addEventListener("click", () => activateTab("task"));
 
-// Page scroll belongs to the task; back rooms are short and would reset it.
+// Page scroll belongs to the task; every other panel is shorter and would
+// reset it. A chat left at its bottom goes back to the bottom, since a run
+// may have added messages while it was hidden.
 let taskScrollY = 0;
+let taskWasAtBottom = true;
 let currentTabName = "task";
 
 function activateTab(name) {
-  if (currentTabName === "task" && name in APP_LEVEL_BUTTONS) taskScrollY = window.scrollY;
-  const returningToTask = name === "task" && currentTabName in APP_LEVEL_BUTTONS;
+  if (currentTabName === "task" && name !== "task") {
+    taskScrollY = window.scrollY;
+    taskWasAtBottom = messagesNearBottom();
+  }
+  const returningToTask = name === "task" && currentTabName !== "task";
   currentTabName = name;
   document.querySelectorAll(".tabs button").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === name);
@@ -2400,14 +4171,31 @@ function activateTab(name) {
   }
   if (name === "taskspend") refreshSpendingStages();
   if (name === "settings") refreshSettings();
-  if (returningToTask) window.scrollTo(0, taskScrollY);
+  if (returningToTask && taskWasAtBottom) scrollChatToBottom();
+  else if (returningToTask) window.scrollTo(0, taskScrollY);
   else if (name in APP_LEVEL_BUTTONS) window.scrollTo(0, 0);
 }
 
 document.getElementById("back-to-task").addEventListener("click", () => activateTab("task"));
+// Esc leaves a panel for the task, unless a file is open in the viewer:
+// then Esc is the viewer's (the panels' own key handlers close it).
 document.addEventListener("keydown", (e) => {
   const appBar = document.getElementById("app-bar");
-  if (e.key === "Escape" && !appBar.hidden) activateTab("task");
+  if (e.key !== "Escape" || appBar.hidden) return;
+  if (viewerRef !== null) return;
+  if (previewModal.classList.contains("show") || confirmModalEl.classList.contains("show")) return;
+  activateTab("task");
+});
+
+// On the Task tab, Esc closes a file open in the viewer (from an answer's
+// file rows); the other tabs close it in their own key handlers.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || viewerRef === null) return;
+  if (!document.getElementById("tab-task").classList.contains("active")) return;
+  if (previewModal.classList.contains("show") || confirmModalEl.classList.contains("show")) return;
+  if (e.target.closest?.("input, textarea, select, [contenteditable='true']")) return;
+  if (!fileMenuEl.hidden || chatMenu) return;
+  closeViewer();
 });
 
 // A header button opens its panel; clicking it again returns to the task.
@@ -2449,9 +4237,7 @@ function attachedKeyFor(chatId) {
   return ATTACHED_KEY_PREFIX + (chatId || "new");
 }
 const attached = new Set(); // repopulated by loadAttachedForChat() below
-const MAX_CHIPS_BEFORE_COLLAPSE = 3;
 let attachChipsExpanded = false;
-let attachmentsLocked = false; // same rule as the chat's stages: fixed once a task is sent
 let filesLoaded = false; // until the list arrives, no file can be called missing
 
 function loadAttachedForChat(chatId) {
@@ -2463,21 +4249,6 @@ function loadAttachedForChat(chatId) {
   } catch {
     /* corrupt localStorage entry — start clean */
   }
-  setAttachmentsLocked(chatSettingsAreFixed(chatId));
-  if (allFiles.length) renderFileList();
-}
-
-function setAttachmentsLocked(locked) {
-  attachmentsLocked = locked;
-  const composerAttach = document.getElementById("composer-attach");
-  composerAttach.disabled = locked;
-  composerAttach.title = locked ? "Attachments are locked for this chat" : "Attach files";
-  if (locked) document.getElementById("attach-menu").hidden = true;
-  attachmentsLockedNote.hidden = !locked;
-  attachmentsChooseBtn.hidden = locked;
-  uploadHintEl.textContent = locked
-    ? "This chat's attachments are locked, so uploads are only saved here"
-    : "Uploads are attached to your next task automatically";
   updateAttachHint();
   if (allFiles.length) renderFileList();
 }
@@ -2487,7 +4258,7 @@ function saveAttached() {
 }
 
 // ---- workflow icons: each chat remembers which stages are on ----
-const DEFAULT_FEATURES = { context: true, preprocess: false, assay: false, review: false };
+const DEFAULT_FEATURES = { context: true, preprocess: false, assay: false, review: false, findings: true };
 let features = { ...DEFAULT_FEATURES };
 
 function featuresKeyFor(chatId) {
@@ -2498,7 +4269,42 @@ function renderFeatures() {
   for (const button of document.querySelectorAll(".feature-toggle")) {
     button.setAttribute("aria-pressed", features[button.dataset.feature] ? "true" : "false");
   }
+  renderAgentsCount();
 }
+
+// The Agents button shows how many of the chips in its menu are on.
+function renderAgentsCount() {
+  const countEl = document.getElementById("agents-count");
+  let onCount = 0;
+  for (const button of document.querySelectorAll(".feature-toggle")) {
+    if (button.getAttribute("aria-pressed") === "true") onCount += 1;
+  }
+  countEl.textContent = String(onCount);
+  countEl.hidden = onCount === 0;
+}
+
+const agentsWrapEl = document.getElementById("agents-wrap");
+const agentsBtnEl = document.getElementById("agents-btn");
+
+function setAgentsMenuOpen(open) {
+  agentsWrapEl.classList.toggle("open", open);
+  agentsBtnEl.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+agentsBtnEl.addEventListener("click", () => {
+  setAgentsMenuOpen(!agentsWrapEl.classList.contains("open"));
+});
+document.addEventListener("click", (event) => {
+  if (agentsWrapEl.contains(event.target)) return;
+  // The lab context editor opens from inside the menu, so the menu stays open behind it.
+  if (event.target.closest("#lab-context-modal")) return;
+  setAgentsMenuOpen(false);
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !agentsWrapEl.classList.contains("open")) return;
+  setAgentsMenuOpen(false);
+  agentsBtnEl.focus();
+});
 
 function loadFeaturesForChat(chatId) {
   features = { ...DEFAULT_FEATURES };
@@ -2527,16 +4333,32 @@ function isUnstartedFork(chatId) {
 }
 
 // A chat only gets an id when its first task starts, so having one means its
-// stages are fixed. The exception is a fork, which is open until its own
-// first task starts.
+// locked settings are fixed. The exception is a fork, which is open until its
+// own first task starts.
 function chatSettingsAreFixed(chatId) {
   return Boolean(chatId) && !isUnstartedFork(chatId);
 }
 
+// Only the model and Clean data are fixed for a chat: cleaning changes the
+// data every later answer works from. The other stages are checks on one
+// answer, so they can be turned on or off before any message.
+const LOCKED_FEATURES = ["preprocess"];
+
 function setFeaturesLocked(locked) {
   document.getElementById("composer-features").classList.toggle("locked", locked);
   for (const button of document.querySelectorAll(".feature-toggle")) {
-    button.disabled = locked;
+    const lockable = LOCKED_FEATURES.includes(button.dataset.feature);
+    const isLocked = locked && lockable;
+    button.disabled = isLocked;
+    button.closest(".feature").classList.toggle("locked", isLocked);
+    let lockIcon = button.querySelector(".feature-lock");
+    if (isLocked && !lockIcon) {
+      lockIcon = faIcon("lock");
+      lockIcon.classList.add("feature-lock");
+      button.appendChild(lockIcon);
+    } else if (!isLocked && lockIcon) {
+      lockIcon.remove();
+    }
   }
 }
 
@@ -2546,8 +4368,8 @@ const chatLockTitle = document.getElementById("chat-lock-title");
 const chatLockHint = document.getElementById("chat-lock-hint");
 
 function playChatLockAnimation() {
-  chatLockTitle.textContent = "Settings locked for this chat";
-  chatLockHint.textContent = "Fork the chat to change them.";
+  chatLockTitle.textContent = "Model and Clean data locked for this chat";
+  chatLockHint.textContent = "Fork the chat to change them. The other stages can still be switched.";
   chatLockFx.classList.add("play");
 }
 
@@ -2558,28 +4380,49 @@ chatLockCard.addEventListener("animationend", (event) => {
   chatLockHint.textContent = "";
 });
 
-const forkChatBtn = document.getElementById("fork-chat");
+const distillChatBtn = document.getElementById("distill-chat");
+const distillChatLabel = distillChatBtn.querySelector("span");
 
-async function forkCurrentChat() {
-  forkChatBtn.disabled = true;
+function renderDistillButton() {
+  const hasMessages = currentChatId !== null && messagesEl.querySelector(".empty-state") === null
+    && messagesEl.children.length > 0;
+  distillChatBtn.hidden = !hasMessages;
+  distillChatBtn.disabled = runInProgress;
+}
+
+// Summarizes this chat, then opens a new chat with the summary in the
+// prompt box, ready to edit and send. Attachments and stages carry over.
+async function distillCurrentChat() {
+  const sourceChatId = currentChatId;
+  const carriedAttachments = [...attached];
+  const carriedFeatures = { ...features };
+  distillChatBtn.disabled = true;
+  distillChatLabel.textContent = "Distilling…";
   try {
-    const res = await fetch(`/api/chats/${currentChatId}/fork`, { method: "POST" });
+    const res = await fetch(`/api/chats/${sourceChatId}/distill`, { method: "POST" });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-    const forkId = body.chat.id;
-    // The fork starts from this chat's stages and attachments.
-    localStorage.setItem(unstartedForkKey(forkId), "1");
-    localStorage.setItem(featuresKeyFor(forkId), JSON.stringify(features));
-    localStorage.setItem(attachedKeyFor(forkId), JSON.stringify([...attached]));
-    saveChatModel(forkId, shownChatModel());
-    await selectChat(forkId);
+    if (currentChatId !== sourceChatId) return; // the user moved on meanwhile
+    startNewChat();
     playChatEnterAnimation();
+    for (const fileName of carriedAttachments) attached.add(fileName);
+    saveAttached();
+    updateAttachHint();
+    Object.assign(features, carriedFeatures);
+    saveFeatures();
+    renderFeatures();
+    promptEl.value = body.text;
+    promptEl.dispatchEvent(new Event("input"));
+    promptEl.focus();
   } catch (err) {
-    addMessage("assistant", `Fork failed: ${err.message || err}`, true);
+    addMessage("assistant", `Distil failed: ${err.message || err}`, true);
+  } finally {
+    distillChatLabel.textContent = "Distil to new chat";
+    renderDistillButton();
   }
-  forkChatBtn.disabled = runInProgress;
 }
-forkChatBtn.addEventListener("click", forkCurrentChat);
+distillChatBtn.addEventListener("click", distillCurrentChat);
+new MutationObserver(renderDistillButton).observe(messagesEl, { childList: true });
 
 function saveFeatures() {
   try {
@@ -2659,6 +4502,41 @@ labContextCondense.addEventListener("click", async () => {
   }
 });
 
+const labContextScan = document.getElementById("lab-context-scan");
+
+labContextScan.addEventListener("click", async () => {
+  const source = labContextText.value;
+  setLabContextStatus("Scanning this chat…", true);
+  labContextScan.disabled = true;
+  labContextText.readOnly = true;
+  try {
+    const res = await fetch(`/api/chats/${currentChatId}/lab-notes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ existing: source }),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+    if (!body.text) {
+      setLabContextStatus("Nothing new for the lab notes in this chat.", true);
+      return;
+    }
+    textBeforeCondense = source;
+    let separator = "";
+    if (source.trim()) separator = "\n\n";
+    labContextText.value = source.trimEnd() + separator + body.text;
+    labContextUndo.hidden = false;
+    renderLabContextCount();
+    labContextText.scrollTop = labContextText.scrollHeight;
+    setLabContextStatus("Added at the end. Not saved yet, so check it before you click Save.", true);
+  } catch (err) {
+    setLabContextStatus(`Couldn't scan the chat: ${err.message}`);
+  } finally {
+    labContextScan.disabled = false;
+    labContextText.readOnly = false;
+  }
+});
+
 labContextUndo.addEventListener("click", () => {
   labContextText.value = textBeforeCondense;
   forgetCondense();
@@ -2668,6 +4546,7 @@ labContextUndo.addEventListener("click", () => {
 
 document.getElementById("lab-context-edit").addEventListener("click", async () => {
   setLabContextStatus("");
+  labContextScan.hidden = currentChatId === null;
   forgetCondense();
   labContextText.value = "";
   renderLabContextCount();
@@ -2704,12 +4583,6 @@ document.getElementById("lab-context-save").addEventListener("click", async () =
   }
 });
 
-function formatSize(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 function detachFile(fileName) {
   attached.delete(fileName);
   saveAttached();
@@ -2731,9 +4604,10 @@ function missingAttachments() {
   return missingNames;
 }
 
-// Deleting a file detaches it everywhere, so it doesn't show as missing in
-// other chats. A chat's saved list is only read when that chat opens.
-function removeFromSavedAttachments(fileName) {
+// Deleting or renaming a file changes it in every chat's saved attachments,
+// so it doesn't show as missing there. A chat's saved list is only read when
+// that chat opens. `newName` null drops the file.
+function replaceInSavedAttachments(fileName, newName) {
   try {
     const savedKeys = [];
     for (let index = 0; index < localStorage.length; index++) {
@@ -2745,6 +4619,7 @@ function removeFromSavedAttachments(fileName) {
       const keptNames = [];
       for (const savedName of savedNames) {
         if (savedName !== fileName) keptNames.push(savedName);
+        else if (newName !== null) keptNames.push(newName);
       }
       localStorage.setItem(key, JSON.stringify(keptNames));
     }
@@ -2753,59 +4628,236 @@ function removeFromSavedAttachments(fileName) {
   }
 }
 
-function createAttachChip(fileName) {
-  let fileInfo = null;
-  for (const file of allFiles) {
-    if (file.name === fileName) fileInfo = file;
-  }
+function removeFromSavedAttachments(fileName) {
+  replaceInSavedAttachments(fileName, null);
+}
+
+// One attached file in the composer's quick view: type icon, name, size,
+// and a detach button that shows on hover.
+function createAttachRow(fileName, fileInfo) {
   const isMissing = filesLoaded && fileInfo === null;
 
-  const chip = document.createElement("span");
-  chip.className = "attach-chip";
-  if (isMissing) chip.classList.add("missing");
+  const row = document.createElement("li");
+  row.className = "attach-row";
+  if (isMissing) row.classList.add("missing");
+
+  const icon = document.createElement("span");
+  icon.className = "attach-row-icon";
+  icon.appendChild(faIcon(fileIconClass(fileName)));
 
   const nameEl = document.createElement("span");
-  nameEl.className = "attach-chip-name";
+  nameEl.className = "attach-row-name";
   nameEl.textContent = fileName;
   nameEl.title = fileName;
-  chip.appendChild(nameEl);
 
   const sizeEl = document.createElement("span");
-  sizeEl.className = "attach-chip-size";
+  sizeEl.className = "attach-row-size";
   if (isMissing) {
-    sizeEl.textContent = "(missing)";
-    chip.appendChild(sizeEl);
+    sizeEl.textContent = "missing";
   } else if (fileInfo) {
-    sizeEl.textContent = formatSize(fileInfo.size);
-    chip.appendChild(sizeEl);
+    sizeEl.textContent = formatFileSize(fileInfo.size);
   }
 
-  if (attachmentsLocked) return chip;
-
   const removeBtn = document.createElement("button");
-  removeBtn.className = "attach-chip-remove";
+  removeBtn.type = "button";
+  removeBtn.className = "attach-row-remove";
   removeBtn.title = `Detach ${fileName}`;
+  removeBtn.setAttribute("aria-label", `Detach ${fileName}`);
   removeBtn.replaceChildren(faIcon("xmark"));
   removeBtn.addEventListener("click", () => detachFile(fileName));
-  chip.appendChild(removeBtn);
-  return chip;
+
+  row.append(icon, nameEl, sizeEl, removeBtn);
+  return row;
+}
+
+// ---- the chat's Files tab: what's attached, as a list ----
+// Clicking a row opens it in the viewer on the right of the window.
+const attachmentListEl = document.getElementById("attachment-list");
+
+function previewAttachment(fileName) {
+  toggleViewer({ kind: "library", name: fileName, list: "attachments" });
+}
+
+// Folders whose attached files are folded away under their heading.
+const collapsedAttachmentFolders = new Set();
+
+function toggleAttachmentFolder(group) {
+  if (collapsedAttachmentFolders.has(group.folder)) {
+    collapsedAttachmentFolders.delete(group.folder);
+  } else {
+    collapsedAttachmentFolders.add(group.folder);
+  }
+  renderAttachmentsTab();
+}
+
+// The attached files grouped by their User Files folder, folders in
+// alphabetical order. Files no longer in User Files come last, on their own.
+function attachedFolderGroups() {
+  const byFolder = new Map();
+  const missing = [];
+  for (const name of attached) {
+    const file = fileByName(name);
+    if (!file) {
+      missing.push(name);
+      continue;
+    }
+    if (!byFolder.has(file.folder)) byFolder.set(file.folder, []);
+    byFolder.get(file.folder).push(name);
+  }
+  const folders = [...byFolder.keys()].sort((a, b) => a.localeCompare(b));
+  const groups = [];
+  for (const folder of folders) {
+    groups.push({ folder: folder, names: byFolder.get(folder), missing: false });
+  }
+  if (missing.length > 0) groups.push({ folder: "No longer in User Files", names: missing, missing: true });
+  return groups;
+}
+
+// The attached files still in User Files that the tab shows, in its order.
+// Files in folded folders are left out, so stepping skips them.
+function attachedNamesInOrder() {
+  const names = [];
+  for (const group of attachedFolderGroups()) {
+    if (group.missing) continue;
+    if (collapsedAttachmentFolders.has(group.folder)) continue;
+    for (const name of group.names) names.push(name);
+  }
+  return names;
+}
+
+
+// Opens User Files on All files with the filters cleared, so the file is
+// sure to be listed, and previews it there.
+function showInUserFiles(fileName) {
+  folderFilter = null;
+  libraryView = "all";
+  saveFilePlace();
+  fileSearchEl.value = "";
+  fileKindEl.value = "all";
+  tagFilter.clear();
+  activateTab("files");
+  openViewer({ kind: "library", name: fileName, list: "files" });
+  const row = fileList.querySelector("li.previewing");
+  if (row) row.scrollIntoView({ block: "center" });
+}
+
+function detachAll() {
+  attached.clear();
+  saveAttached();
+  updateAttachHint();
+  renderFileList();
+}
+
+function attachmentMenuItems(fileName) {
+  const file = fileByName(fileName);
+  const items = [];
+  if (file) {
+    items.push(menuButton("eye", "Preview", () => {
+      openViewer({ kind: "library", name: fileName, list: "attachments" });
+    }));
+    items.push(menuButton("expand", "Open large", () => openLibraryFile(file)));
+    items.push(menuButton("download", "Download", () => downloadFile(file)));
+    items.push(menuButton("folder-open", "Show in User Files", () => showInUserFiles(fileName)));
+    if (file.address) {
+      items.push(menuButton("arrow-right", `Go to answer ${file.address}`, () => openAddress(file.address)));
+    }
+    items.push(menuButton("copy", "Copy name", () => copyToClipboard(fileName)));
+    items.push(menuSeparator());
+  }
+  items.push(menuButton("link-slash", "Detach from this chat", () => detachFile(fileName), { danger: true }));
+  return items;
+}
+
+function buildAttachmentRow(fileName) {
+  const file = fileByName(fileName);
+  const isMissing = filesLoaded && file === null;
+  const row = document.createElement("li");
+  row.classList.toggle("previewing", viewedUserFileName() === fileName);
+  row.classList.toggle("missing", isMissing);
+
+  const icon = el("span", "file-icon");
+  icon.appendChild(faIcon(fileIconClass(fileName)));
+  const name = el("span", "attachment-name", fileName);
+  name.title = fileName;
+  row.append(icon, name);
+
+  if (isMissing) {
+    row.append(el("span", "attachment-missing", "Missing: deleted or renamed"));
+  } else if (file) {
+    const address = el("span", "col-address");
+    if (file.address) address.appendChild(buildAddressLink(file.address));
+    else address.appendChild(el("span", "no-address", "—"));
+    const size = el("span", "col-size", formatFileSize(file.size));
+    const date = el("span", "col-date", formatAddedDate(file.added));
+    date.title = new Date(file.added * 1000).toLocaleString();
+    row.append(address, size, date);
+    row.title = `Preview ${fileName}`;
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("button, a")) return;
+      previewAttachment(fileName);
+    });
+  }
+
+  const detach = el("button", "attachment-detach", "Detach");
+  detach.type = "button";
+  detach.title = `Detach ${fileName} from this chat`;
+  detach.addEventListener("click", () => detachFile(fileName));
+  row.appendChild(detach);
+  row.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    openFileMenu(row, attachmentMenuItems(fileName), pointerOf(event));
+  });
+  return row;
 }
 
 function renderAttachmentsTab() {
   attachmentBadgeEl.textContent = attached.size || "";
-  attachmentChipsEl.replaceChildren();
-  attachmentChipsEl.hidden = attached.size === 0;
-  for (const fileName of attached) {
-    attachmentChipsEl.appendChild(createAttachChip(fileName));
+  attachmentListEl.replaceChildren();
+  attachmentListEl.hidden = attached.size === 0;
+  if (attached.size > 0) {
+    const head = el("li", "attachment-list-head");
+    head.append(
+      el("span", "attachment-name", "Name"),
+      el("span", "col-address", "Address"),
+      el("span", "col-size", "Size"),
+      el("span", "col-date", "Added"),
+    );
+    const detachAllBtn = el("button", "attachment-detach", "Detach all");
+    detachAllBtn.type = "button";
+    detachAllBtn.addEventListener("click", detachAll);
+    head.appendChild(detachAllBtn);
+    attachmentListEl.appendChild(head);
+  }
+  for (const group of attachedFolderGroups()) {
+    const collapsed = collapsedAttachmentFolders.has(group.folder);
+    const folderHead = el("li", "attachment-folder-head");
+    const toggle = el("button", "attachment-folder-toggle");
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+    toggle.title = collapsed ? `Show files in ${group.folder}` : `Hide files in ${group.folder}`;
+    toggle.append(
+      faIcon(collapsed ? "chevron-right" : "chevron-down"),
+      faIcon(collapsed ? "folder" : "folder-open"),
+      el("span", "attachment-folder-name", group.folder),
+      el("span", "attachment-folder-count", String(group.names.length)),
+    );
+    toggle.addEventListener("click", () => toggleAttachmentFolder(group));
+    folderHead.appendChild(toggle);
+    attachmentListEl.appendChild(folderHead);
+    if (collapsed) continue;
+    for (const fileName of group.names) {
+      attachmentListEl.appendChild(buildAttachmentRow(fileName));
+    }
   }
   attachmentsEmptyEl.hidden = attached.size > 0;
-  attachmentsEmptyEl.textContent = attachmentsLocked
-    ? "No files were attached to this chat."
-    : "No files attached yet.";
+  attachmentsEmptyEl.textContent = "No files attached yet.";
+
+  renderRhsFilePreviewer();
 }
 
 function updateAttachHint() {
   renderAttachmentsTab();
+  renderOutputTray();
   attachHint.replaceChildren();
   attachHint.hidden = attached.size === 0;
 
@@ -2813,35 +4865,72 @@ function updateAttachHint() {
   if (messagesEl.querySelector(".empty-state")) renderEmptyState();
   if (attached.size === 0) return;
 
-  const isCollapsible = attached.size > MAX_CHIPS_BEFORE_COLLAPSE;
-  if (isCollapsible) {
-    const summary = document.createElement("button");
-    summary.className = "attach-summary";
-    const arrow = attachChipsExpanded ? "▴" : "▾";
-    summary.textContent = `${attached.size} files attached ${arrow}`;
-    summary.addEventListener("click", () => {
-      attachChipsExpanded = !attachChipsExpanded;
-      updateAttachHint();
-    });
-    attachHint.appendChild(summary);
+  const summary = document.createElement("button");
+  summary.type = "button";
+  summary.className = "attach-summary";
+  summary.setAttribute("aria-expanded", String(attachChipsExpanded));
+  const noun = attached.size === 1 ? "file" : "files";
+  summary.innerHTML = `<span>${attached.size} ${noun} attached</span><i class="fa-solid fa-chevron-up"></i>`;
+  summary.addEventListener("click", (event) => {
+    event.stopPropagation();
+    attachChipsExpanded = !attachChipsExpanded;
+    updateAttachHint();
+  });
+  attachHint.appendChild(summary);
+
+  if (!attachChipsExpanded) return;
+
+  // Quick view: the attached files in a popover above the summary, as a
+  // list with a header that totals them and detaches them all.
+  const popover = document.createElement("div");
+  popover.className = "attach-popover";
+  popover.addEventListener("click", (event) => event.stopPropagation());
+
+  const infoByName = new Map();
+  for (const file of allFiles) infoByName.set(file.name, file);
+  const names = [...attached].sort((a, b) => a.localeCompare(b));
+  let totalBytes = 0;
+  for (const fileName of names) {
+    const info = infoByName.get(fileName);
+    if (info) totalBytes += info.size || 0;
   }
-  if (!isCollapsible || attachChipsExpanded) {
-    for (const fileName of attached) {
-      attachHint.appendChild(createAttachChip(fileName));
-    }
-  }
-  if (attachmentsLocked) return;
+
+  const head = document.createElement("div");
+  head.className = "attach-popover-head";
+  const title = document.createElement("span");
+  title.className = "attach-popover-title";
+  title.textContent = `${names.length} ${noun} attached`;
+  const total = document.createElement("span");
+  total.className = "attach-popover-total";
+  total.textContent = formatFileSize(totalBytes);
   const clearAll = document.createElement("button");
+  clearAll.type = "button";
   clearAll.className = "attach-clear";
-  clearAll.textContent = "clear all";
+  clearAll.textContent = "Detach all";
   clearAll.addEventListener("click", () => {
     attached.clear();
+    attachChipsExpanded = false;
     saveAttached();
     updateAttachHint();
     renderFileList();
   });
-  attachHint.appendChild(clearAll);
+  head.append(title, total, clearAll);
+
+  const list = document.createElement("ul");
+  list.className = "attach-rows";
+  for (const fileName of names) {
+    list.appendChild(createAttachRow(fileName, infoByName.get(fileName) || null));
+  }
+  popover.append(head, list);
+  attachHint.appendChild(popover);
 }
+
+// Clicking anywhere else closes the attached-files quick view.
+document.addEventListener("click", () => {
+  if (!attachChipsExpanded) return;
+  attachChipsExpanded = false;
+  updateAttachHint();
+});
 
 // Full list from the server, cached so search/filter/sort/attach-all don't
 // need a round trip — they just re-filter and re-render this.
@@ -2869,46 +4958,182 @@ function fileKind(name) {
   return OTHER_KIND;
 }
 
-const fileScopeEl = document.getElementById("file-scope");
+// The places in the left column. A library view and a folder are never both
+// picked: choosing one resets the other.
+const LIBRARY_VIEWS = [
+  { id: "all", label: "All files", icon: "layer-group" },
+  { id: "attached", label: "Attached to this chat", icon: "paperclip" },
+  { id: "upload", label: "Uploaded by me", icon: "arrow-up-from-bracket" },
+  { id: "chat", label: "Saved from chats", icon: "comments" },
+];
+const UNSORTED_FOLDER = "Unsorted"; // library.UNSORTED_FOLDER on the server
+const FILE_DRAG_TYPE = "application/x-biomnikhil-files";
+const FILE_PLACE_KEY = "filesPlace";
+const COLLAPSED_FOLDERS_KEY = "filesCollapsedFolders";
+
 const fileKindEl = document.getElementById("file-kind");
 const fileTagFiltersEl = document.getElementById("file-tag-filters");
 const fileTagOptionsEl = document.getElementById("file-tag-options");
 const fileClearFiltersBtn = document.getElementById("file-clear-filters");
+const fileLibraryListEl = document.getElementById("file-library-list");
+const fileFolderListEl = document.getElementById("file-folder-list");
+const fileFolderOptionsEl = document.getElementById("file-folder-options");
+const fileLocationEl = document.getElementById("file-location");
+const fileSelectionBar = document.getElementById("file-selection-bar");
+const fileSelectionCount = document.getElementById("file-selection-count");
+const fileSelectAllEl = document.getElementById("file-select-all");
+const fileMenuEl = document.getElementById("file-menu");
+const fileMainEl = document.getElementById("file-main");
+const filesPanel = document.getElementById("tab-files");
+
 const tagFilter = new Set(); // tags a file must all have
+const selectedFiles = new Set(); // names ticked for a bulk action
+let libraryView = "all";
+let folderFilter = null; // the folder picked on the left, or null for a library view
+let madeFolders = []; // folders the user made, listed even while empty
+const collapsedFolders = new Set(); // folders whose subfolders are hidden
+let lastClickedName = null; // where a shift-click range starts
+let renamingName = null; // the file whose name is being edited
+let renamingFolder = null; // the folder whose name is being edited
+let creatingFolder = false;
 let tagEditingName = null; // the file whose tags are open for editing
 let focusTagInput = false; // set by a tag action, so the next render refocuses
+let uploadTargetFolder = null; // the folder the next file-picker upload goes into
+let visibleFiles = []; // the rows on screen, in order, for shift-click ranges
+
+
+function restoreFilePlace() {
+  restoreViewer();
+  try {
+    const collapsed = JSON.parse(localStorage.getItem(COLLAPSED_FOLDERS_KEY) || "[]");
+    for (const folder of collapsed) collapsedFolders.add(folder);
+  } catch {
+    /* blocked or corrupt storage: every folder starts open */
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(FILE_PLACE_KEY) || "null");
+    if (saved && typeof saved.folder === "string") folderFilter = saved.folder;
+    else if (saved && LIBRARY_VIEWS.some((view) => view.id === saved.view)) libraryView = saved.view;
+  } catch {
+    /* blocked or corrupt storage: start at All files */
+  }
+}
+
+function saveFilePlace() {
+  try {
+    const place = folderFilter !== null ? { folder: folderFilter } : { view: libraryView };
+    localStorage.setItem(FILE_PLACE_KEY, JSON.stringify(place));
+  } catch {
+    /* blocked storage: the page opens at All files next time */
+  }
+}
+
+function toggleFolderCollapsed(folder) {
+  if (collapsedFolders.has(folder)) collapsedFolders.delete(folder);
+  else collapsedFolders.add(folder);
+  try {
+    localStorage.setItem(COLLAPSED_FOLDERS_KEY, JSON.stringify([...collapsedFolders]));
+  } catch {
+    /* blocked storage: the folders open again next time */
+  }
+  renderFileList();
+}
+
+// True when a listed folder above this one is collapsed.
+function hiddenByCollapsedParent(folder, counts) {
+  let parent = listedParentFolder(folder, counts);
+  while (parent !== null) {
+    if (collapsedFolders.has(parent)) return true;
+    parent = listedParentFolder(parent, counts);
+  }
+  return false;
+}
+
+// True when some listed folder sits directly under this one.
+function hasListedSubfolder(folder, counts) {
+  for (const other of counts.keys()) {
+    if (listedParentFolder(other, counts) === folder) return true;
+  }
+  return false;
+}
+
+function openFolder(folder) {
+  folderFilter = folder;
+  libraryView = "all";
+  selectedFiles.clear();
+  saveFilePlace();
+  renderFileList();
+}
+
+function openLibraryView(viewId) {
+  folderFilter = null;
+  libraryView = viewId;
+  selectedFiles.clear();
+  saveFilePlace();
+  renderFileList();
+}
+
+function fileByName(name) {
+  for (const file of allFiles) {
+    if (file.name === name) return file;
+  }
+  return null;
+}
 
 function filesMatchingSearch(file, term) {
   if (file.name.toLowerCase().includes(term)) return true;
   if ((file.chat_title || "").toLowerCase().includes(term)) return true;
+  if ((file.address || "").includes(term)) return true;
+  if (file.folder.toLowerCase().includes(term)) return true;
   for (const tag of file.tags) {
     if (tag.includes(term)) return true;
   }
   return false;
 }
 
+function inLibraryView(file, viewId) {
+  if (viewId === "attached") return attached.has(file.name);
+  if (viewId === "upload") return file.source === "upload";
+  if (viewId === "chat") return file.source === "chat";
+  return true;
+}
+
+function compareAddresses(first, second) {
+  const firstParts = first.split(".");
+  const secondParts = second.split(".");
+  const length = Math.max(firstParts.length, secondParts.length);
+  for (let index = 0; index < length; index++) {
+    const difference = Number(firstParts[index] || 0) - Number(secondParts[index] || 0);
+    if (difference !== 0) return difference;
+  }
+  return 0;
+}
+
 function sortFiles(files) {
   const [key, direction] = fileSortEl.value.split("-");
   files.sort((a, b) => {
+    if (key === "address" && Boolean(a.address) !== Boolean(b.address)) {
+      return a.address ? -1 : 1; // files without an address stay at the bottom
+    }
     let order;
-    if (key === "size") order = a.size - b.size;
+    if (key === "address" && a.address) order = compareAddresses(a.address, b.address);
+    else if (key === "size") order = a.size - b.size;
     else if (key === "date") order = a.added - b.added;
-    else order = a.name.localeCompare(b.name);
+    else order = a.name.localeCompare(b.name, undefined, { numeric: true });
     return direction === "desc" ? -order : order;
   });
 }
 
-// The files that pass the search, the filters and the tag chips, in sort order.
+// The files that pass the place on the left, the search, the type and the
+// tag chips, in sort order.
 function filteredFiles() {
   const term = fileSearchEl.value.trim().toLowerCase();
-  const scope = fileScopeEl.value;
   const kind = fileKindEl.value;
   const visible = [];
   for (const file of allFiles) {
+    if (folderFilter !== null && file.folder !== folderFilter) continue;
+    if (folderFilter === null && !inLibraryView(file, libraryView)) continue;
     if (term && !filesMatchingSearch(file, term)) continue;
-    if (scope === "attached" && !attached.has(file.name)) continue;
-    if (scope === "upload" && file.source !== "upload") continue;
-    if (scope === "chat" && file.source !== "chat") continue;
     if (kind !== "all" && fileKind(file.name).id !== kind) continue;
     let hasEveryTag = true;
     for (const tag of tagFilter) {
@@ -2921,10 +5146,717 @@ function filteredFiles() {
   return visible;
 }
 
+// Filters inside the place, which "Clear filters" resets. The place stays.
 function anyFileFilter() {
   const searching = fileSearchEl.value.trim() !== "";
-  return searching || fileScopeEl.value !== "all" || fileKindEl.value !== "all" || tagFilter.size > 0;
+  return searching || fileKindEl.value !== "all" || tagFilter.size > 0;
 }
+
+// Every folder to list: the ones files are in, plus empty ones the user made.
+// Unsorted goes last, the rest alphabetically.
+function folderCounts() {
+  const counts = new Map();
+  for (const folder of madeFolders) counts.set(folder, 0);
+  for (const file of allFiles) {
+    counts.set(file.folder, (counts.get(file.folder) || 0) + 1);
+  }
+  return counts;
+}
+
+// A run's subfolder is named "Chat title / data", so it sorts by each part
+// in turn: that keeps it right under its chat's folder.
+const SUBFOLDER_SEPARATOR = " / ";
+
+function sortedFolderNames(counts) {
+  const names = [...counts.keys()];
+  names.sort((a, b) => {
+    if (a === UNSORTED_FOLDER) return 1;
+    if (b === UNSORTED_FOLDER) return -1;
+    const aParts = a.split(SUBFOLDER_SEPARATOR);
+    const bParts = b.split(SUBFOLDER_SEPARATOR);
+    const shared = Math.min(aParts.length, bParts.length);
+    for (let i = 0; i < shared; i++) {
+      const order = aParts[i].localeCompare(bParts[i], undefined, { numeric: true });
+      if (order !== 0) return order;
+    }
+    return aParts.length - bParts.length;
+  });
+  return names;
+}
+
+// The folder a subfolder sits in, if that one is listed too.
+function listedParentFolder(folder, counts) {
+  const cut = folder.lastIndexOf(SUBFOLDER_SEPARATOR);
+  if (cut === -1) return null;
+  const parent = folder.slice(0, cut);
+  return counts.has(parent) ? parent : null;
+}
+
+// ---- API calls, each reporting its own failure in the status line ----
+
+async function filesApi(url, body, failureText) {
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `server returned HTTP ${res.status}`);
+    uploadStatus.textContent = "";
+    return data;
+  } catch (err) {
+    uploadStatus.textContent = `${failureText}: ${err.message || err}`;
+    return null;
+  }
+}
+
+function pluralFiles(count) {
+  return count === 1 ? "1 file" : `${count} files`;
+}
+
+async function moveFiles(names, folder) {
+  const result = await filesApi("/api/files/move", { names, folder }, "Couldn't move the files");
+  if (!result) return;
+  const where = folder === null ? "their chats' folders" : `“${folder}”`;
+  await refreshFiles();
+  uploadStatus.textContent = `Moved ${pluralFiles(result.moved)} to ${where}.`;
+}
+
+async function changeTagsOf(names, add, remove) {
+  const result = await filesApi("/api/files/tags", { names, add, remove }, "Couldn't change the tags");
+  if (result) await refreshFiles();
+  return Boolean(result);
+}
+
+async function deleteFiles(names) {
+  const what = names.length === 1 ? `“${names[0]}”` : pluralFiles(names.length);
+  const ok = await confirmModal(
+    `This permanently deletes ${what} from disk. They'll disappear from the ` +
+      `file list and from any chat that has them attached. This can't be undone.`,
+    { title: names.length === 1 ? "Delete file?" : `Delete ${pluralFiles(names.length)}?` },
+  );
+  if (!ok) return;
+  const result = await filesApi("/api/files/delete", { names }, "Couldn't delete");
+  if (!result) return;
+  for (const name of result.deleted) {
+    attached.delete(name);
+    selectedFiles.delete(name);
+    removeFromSavedAttachments(name);
+  }
+  saveAttached();
+  updateAttachHint();
+  await refreshFiles();
+  uploadStatus.textContent = `Deleted ${pluralFiles(result.deleted.length)}.`;
+}
+
+async function renameFile(file, typedName) {
+  renamingName = null;
+  const wanted = typedName.trim();
+  if (!wanted || wanted === file.name) {
+    renderFileList();
+    return;
+  }
+  const result = await filesApi(
+    `/api/files/${encodeURIComponent(file.name)}/rename`,
+    { name: wanted },
+    `Couldn't rename ${file.name}`,
+  );
+  if (!result) {
+    renderFileList();
+    return;
+  }
+  if (attached.has(file.name)) {
+    attached.delete(file.name);
+    attached.add(result.name);
+  }
+  replaceInSavedAttachments(file.name, result.name);
+  if (selectedFiles.delete(file.name)) selectedFiles.add(result.name);
+  if (viewedLibraryName() === file.name) {
+    viewerRef = { kind: "library", name: result.name, list: viewerRef.list };
+    saveViewerRef();
+  }
+  updateAttachHint();
+  await refreshFiles();
+}
+
+function clickDownload(url, fileName) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+function libraryFileUrl(name) {
+  return `/api/files/${encodeURIComponent(name)}`;
+}
+
+function downloadFile(file) {
+  clickDownload(`${libraryFileUrl(file.name)}?dl=1`, file.name);
+}
+
+// One file downloads as itself; several come as one zip.
+async function downloadFiles(names) {
+  if (names.length === 1) {
+    downloadFile(fileByName(names[0]));
+    return;
+  }
+  uploadStatus.textContent = `Zipping ${pluralFiles(names.length)}…`;
+  try {
+    const res = await fetch("/api/files/zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ names }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `server returned HTTP ${res.status}`);
+    }
+    const blobUrl = URL.createObjectURL(await res.blob());
+    clickDownload(blobUrl, "user-files.zip");
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+    uploadStatus.textContent = "";
+  } catch (err) {
+    uploadStatus.textContent = `Couldn't download the files: ${err.message || err}`;
+  }
+}
+
+function openLibraryFile(file) {
+  const ext = file.name.split(".").pop().toLowerCase();
+  if (!VIEWABLE_EXT.has(ext)) {
+    downloadFile(file);
+    return;
+  }
+  showPreview(libraryFileUrl(file.name), file.name, file.name);
+}
+
+function toggleAttached(names, attach) {
+  for (const name of names) {
+    if (attach) attached.add(name);
+    else attached.delete(name);
+  }
+  updateAttachHint();
+  saveAttached();
+  renderFileList();
+}
+
+async function createFolder(typedName) {
+  creatingFolder = false;
+  const name = typedName.trim();
+  if (!name) {
+    renderFileList();
+    return;
+  }
+  const result = await filesApi("/api/folders", { name }, "Couldn't make the folder");
+  if (!result) {
+    renderFileList();
+    return;
+  }
+  folderFilter = result.name;
+  libraryView = "all";
+  saveFilePlace();
+  await refreshFiles();
+}
+
+async function renameFolder(folder, typedName) {
+  renamingFolder = null;
+  const newName = typedName.trim();
+  if (!newName || newName === folder) {
+    renderFileList();
+    return;
+  }
+  const result = await filesApi(
+    "/api/folders/rename",
+    { name: folder, new_name: newName },
+    `Couldn't rename “${folder}”`,
+  );
+  if (!result) {
+    renderFileList();
+    return;
+  }
+  if (folderFilter === folder) {
+    folderFilter = result.name;
+    saveFilePlace();
+  }
+  await refreshFiles();
+}
+
+async function deleteFolder(folder, count) {
+  const ok = await confirmModal(
+    count === 0
+      ? `Remove the empty folder “${folder}”?`
+      : `Remove the folder “${folder}”? Its ${pluralFiles(count)} stay in User Files and move to ${UNSORTED_FOLDER}.`,
+    { title: "Delete folder?", confirmLabel: "Delete folder" },
+  );
+  if (!ok) return;
+  const result = await filesApi("/api/folders/delete", { name: folder }, `Couldn't delete “${folder}”`);
+  if (!result) return;
+  if (folderFilter === folder) openLibraryView("all");
+  await refreshFiles();
+}
+
+// ---- the pop-up menu (a file's ⋯, a folder's ⋯, and the bulk Move/Tag) ----
+
+let fileMenuAnchor = null;
+let fileMenuAnchorTop = 0; // where the anchor was when the menu opened
+
+function closeFileMenu() {
+  if (fileMenuAnchor) fileMenuAnchor.setAttribute("aria-expanded", "false");
+  fileMenuAnchor = null;
+  fileMenuEl.hidden = true;
+  fileMenuEl.replaceChildren();
+}
+
+function menuButton(icon, label, action, { danger = false } = {}) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.setAttribute("role", "menuitem");
+  if (danger) button.className = "danger";
+  button.append(faIcon(icon), document.createTextNode(label));
+  button.addEventListener("click", () => {
+    closeFileMenu();
+    action();
+  });
+  return button;
+}
+
+function pointerOf(event) {
+  return { x: event.clientX, y: event.clientY };
+}
+
+function menuSeparator() {
+  return document.createElement("hr");
+}
+
+function menuHeading(text) {
+  return el("div", "file-menu-head", text);
+}
+
+// Opens the menu under (or above, near the bottom of the window) `anchor`,
+// or at `point` ({x, y}, the pointer) for a right-click.
+function openFileMenu(anchor, items, point = null) {
+  const wasOpenHere = fileMenuAnchor === anchor;
+  closeFileMenu();
+  if (wasOpenHere && !point) return; // a second click on the same ⋯ closes it
+  fileMenuAnchor = anchor;
+  anchor.setAttribute("aria-expanded", "true");
+  fileMenuEl.replaceChildren(...items);
+  fileMenuEl.hidden = false;
+
+  const anchorBox = anchor.getBoundingClientRect();
+  const menuBox = fileMenuEl.getBoundingClientRect();
+  let left = anchorBox.right - menuBox.width;
+  let top = anchorBox.bottom + 4;
+  if (point) {
+    left = Math.min(point.x, window.innerWidth - menuBox.width - 8);
+    top = point.y;
+  }
+  if (left < 8) left = 8;
+  if (top + menuBox.height > window.innerHeight - 8) {
+    const above = point ? point.y : anchorBox.top - 4;
+    top = Math.max(8, above - menuBox.height);
+  }
+  fileMenuEl.style.left = `${left}px`;
+  fileMenuEl.style.top = `${top}px`;
+
+  fileMenuAnchorTop = anchorBox.top;
+
+  const firstInput = fileMenuEl.querySelector("input");
+  const firstButton = fileMenuEl.querySelector("button");
+  requestAnimationFrame(() => (firstInput || firstButton)?.focus({ preventScroll: true }));
+}
+
+document.addEventListener("click", (event) => {
+  if (fileMenuEl.hidden) return;
+  if (fileMenuEl.contains(event.target) || fileMenuAnchor?.contains(event.target)) return;
+  closeFileMenu();
+});
+window.addEventListener("resize", closeFileMenu);
+// Scrolling closes the menu, but only once the page has really moved: a
+// two-finger click on a trackpad sends a scroll event of its own as the
+// fingers land, which would shut the menu it just opened.
+window.addEventListener("scroll", (event) => {
+  if (fileMenuEl.hidden || fileMenuEl.contains(event.target) || !fileMenuAnchor) return;
+  const moved = Math.abs(fileMenuAnchor.getBoundingClientRect().top - fileMenuAnchorTop);
+  if (moved > 4) closeFileMenu();
+}, true);
+
+// The inputs inside the menu: Enter runs `onEnter` with the typed text.
+function menuInput(placeholder, onEnter, listId = null) {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "file-menu-input";
+  input.placeholder = placeholder;
+  input.maxLength = 80;
+  if (listId) input.setAttribute("list", listId);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && input.value.trim()) {
+      event.preventDefault();
+      const typed = input.value.trim();
+      closeFileMenu();
+      onEnter(typed);
+    }
+  });
+  return input;
+}
+
+// "Move to…": a new folder by name, any existing folder, or back to each
+// file's chat folder.
+function moveMenuItems(names) {
+  const items = [menuHeading(`Move ${pluralFiles(names.length)} to`)];
+  items.push(menuInput("New folder name…", (typed) => moveFiles(names, typed)));
+
+  const currentFolders = new Set();
+  let anyFromChat = false;
+  for (const name of names) {
+    const file = fileByName(name);
+    if (!file) continue;
+    currentFolders.add(file.folder);
+    if (file.chat_title && file.folder_chosen) anyFromChat = true;
+  }
+
+  const scroll = el("div", "file-menu-scroll");
+  for (const folder of sortedFolderNames(folderCounts())) {
+    const isHere = currentFolders.size === 1 && currentFolders.has(folder);
+    const button = menuButton(isHere ? "folder-open" : "folder", folder, () => moveFiles(names, folder));
+    if (isHere) button.disabled = true;
+    scroll.appendChild(button);
+  }
+  items.push(scroll);
+  if (anyFromChat) {
+    items.push(menuSeparator());
+    items.push(menuButton("rotate-left", "Back to its chat's folder", () => moveFiles(names, null)));
+  }
+  return items;
+}
+
+// "Tag…" for several files: type a new tag, or click one in use to put it on
+// every file (or take it off, when they all have it already).
+function tagMenuItems(names) {
+  const items = [menuHeading(`Tags on ${pluralFiles(names.length)}`)];
+  items.push(menuInput("Add a tag…", (typed) => changeTagsOf(names, [typed], []), "file-tag-options"));
+
+  const holders = new Map();
+  for (const file of allFiles) {
+    for (const tag of file.tags) {
+      if (!holders.has(tag)) holders.set(tag, 0);
+      if (names.includes(file.name)) holders.set(tag, holders.get(tag) + 1);
+    }
+  }
+  const scroll = el("div", "file-menu-scroll");
+  for (const tag of [...holders.keys()].sort()) {
+    const count = holders.get(tag);
+    const everyFile = count === names.length;
+    let icon = "square";
+    if (everyFile) icon = "square-check";
+    else if (count > 0) icon = "square-minus";
+    scroll.appendChild(menuButton(icon, tag, () => {
+      if (everyFile) changeTagsOf(names, [], [tag]);
+      else changeTagsOf(names, [tag], []);
+    }));
+  }
+  items.push(scroll);
+  return items;
+}
+
+function fileMenuItems(file) {
+  const items = [
+    menuButton("eye", "Preview", () => previewFile(file.name)),
+    menuButton("expand", "Open large", () => openLibraryFile(file)),
+    menuButton("download", "Download", () => downloadFile(file)),
+    menuSeparator(),
+    menuButton("pen", "Rename", () => startRenameFile(file)),
+    menuButton("folder", "Move to…", () => {
+      // Reopens on the same row with the folder list.
+      requestAnimationFrame(() => openFileMenu(moreButtonFor(file.name), moveMenuItems([file.name])));
+    }),
+    menuButton("tag", file.tags.length ? "Edit tags" : "Add tags", () => {
+      tagEditingName = file.name;
+      focusTagInput = true;
+      openViewer({ kind: "library", name: file.name, list: "files" });
+    }),
+    menuButton(attached.has(file.name) ? "link-slash" : "paperclip",
+      attached.has(file.name) ? "Detach from this chat" : "Attach to this chat",
+      () => toggleAttached([file.name], !attached.has(file.name))),
+  ];
+  if (file.chat_id && file.chat_title) {
+    items.push(menuButton("comments", `Go to “${file.chat_title}”`, () => goToChat(file.chat_id)));
+  }
+  items.push(menuButton("copy", "Copy name", () => navigator.clipboard?.writeText(file.name)));
+  items.push(menuSeparator());
+  items.push(menuButton("trash", "Delete", () => deleteFiles([file.name]), { danger: true }));
+  return items;
+}
+
+function folderMenuItems(folder, count) {
+  const items = [
+    menuButton("arrow-up-from-bracket", "Upload into this folder", () => pickFilesToUpload(folder)),
+  ];
+  if (count > 0) {
+    items.push(menuButton("download", "Download all", () => downloadFiles(namesInFolder(folder))));
+  }
+  if (folder !== UNSORTED_FOLDER) {
+    items.push(menuSeparator());
+    items.push(menuButton("pen", "Rename", () => {
+      renamingFolder = folder;
+      renderFileList();
+    }));
+    items.push(menuButton("trash", "Delete folder", () => deleteFolder(folder, count), { danger: true }));
+  }
+  return items;
+}
+
+function namesInFolder(folder) {
+  const names = [];
+  for (const file of allFiles) {
+    if (file.folder === folder) names.push(file.name);
+  }
+  return names;
+}
+
+function moreButtonFor(name) {
+  for (const row of fileList.children) {
+    if (row.dataset.name === name) return row.querySelector(".file-more");
+  }
+  return fileList;
+}
+
+async function goToChat(chatId) {
+  await selectChat(chatId);
+  activateTab("task");
+}
+
+// ---- the left column ----
+
+function buildPlaceRow({ label, icon, count, isOn, onOpen }) {
+  const item = document.createElement("li");
+  item.classList.toggle("on", isOn);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "folder-open-btn";
+  button.title = label;
+  const name = el("span", "folder-name", label);
+  const countEl = el("span", "folder-count", String(count));
+  button.append(faIcon(icon), name, countEl);
+  button.addEventListener("click", onOpen);
+  item.appendChild(button);
+  return item;
+}
+
+// A folder takes files dragged from the list (moved there) and files dragged
+// in from the computer (uploaded into it).
+function makeDropTarget(item, folder) {
+  item.addEventListener("dragover", (event) => {
+    const types = [...event.dataTransfer.types];
+    if (!types.includes(FILE_DRAG_TYPE) && !types.includes("Files")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = types.includes(FILE_DRAG_TYPE) ? "move" : "copy";
+    item.classList.add("drop-target");
+  });
+  item.addEventListener("dragleave", (event) => {
+    if (!item.contains(event.relatedTarget)) item.classList.remove("drop-target");
+  });
+  item.addEventListener("drop", (event) => {
+    item.classList.remove("drop-target");
+    const dragged = event.dataTransfer.getData(FILE_DRAG_TYPE);
+    event.preventDefault();
+    event.stopPropagation();
+    if (dragged) {
+      moveFiles(JSON.parse(dragged), folder);
+    } else if (event.dataTransfer.files.length) {
+      uploadFiles([...event.dataTransfer.files], { folder });
+    }
+  });
+}
+
+function buildInlineNameInput(className, value, label, onSave, onCancel) {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = className;
+  input.value = value;
+  input.maxLength = 80;
+  input.setAttribute("aria-label", label);
+  let settled = false;
+  const settle = (save) => {
+    if (settled) return;
+    settled = true;
+    if (save) onSave(input.value);
+    else onCancel();
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      settle(true);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      settle(false);
+    }
+  });
+  input.addEventListener("blur", () => settle(true));
+  requestAnimationFrame(() => {
+    input.focus();
+    // Select the name without its extension, the part usually changed.
+    const dot = value.lastIndexOf(".");
+    input.setSelectionRange(0, dot > 0 && className === "rename-input" ? dot : value.length);
+  });
+  return input;
+}
+
+function renderLibraryList() {
+  const counts = new Map();
+  for (const view of LIBRARY_VIEWS) {
+    let count = 0;
+    for (const file of allFiles) {
+      if (inLibraryView(file, view.id)) count += 1;
+    }
+    counts.set(view.id, count);
+  }
+  fileLibraryListEl.replaceChildren();
+  for (const view of LIBRARY_VIEWS) {
+    fileLibraryListEl.appendChild(buildPlaceRow({
+      label: view.label,
+      icon: view.icon,
+      count: counts.get(view.id),
+      isOn: folderFilter === null && libraryView === view.id,
+      onOpen: () => openLibraryView(view.id),
+    }));
+  }
+}
+
+function renderFolderList() {
+  const counts = folderCounts();
+  if (folderFilter !== null && !counts.has(folderFilter)) {
+    folderFilter = null;
+    saveFilePlace();
+  }
+
+  fileFolderListEl.replaceChildren();
+  fileFolderOptionsEl.replaceChildren();
+  if (creatingFolder) {
+    const item = document.createElement("li");
+    item.appendChild(buildInlineNameInput("folder-rename-input", "", "New folder name",
+      (typed) => createFolder(typed),
+      () => {
+        creatingFolder = false;
+        renderFileList();
+      }));
+    item.querySelector("input").placeholder = "New folder name";
+    fileFolderListEl.appendChild(item);
+  }
+
+  for (const folder of sortedFolderNames(counts)) {
+    if (hiddenByCollapsedParent(folder, counts)) continue;
+    const optionEl = document.createElement("option");
+    optionEl.value = folder;
+    fileFolderOptionsEl.appendChild(optionEl);
+
+    const count = counts.get(folder);
+    if (renamingFolder === folder) {
+      const item = document.createElement("li");
+      item.classList.add("on");
+      item.appendChild(buildInlineNameInput("folder-rename-input", folder, `Rename ${folder}`,
+        (typed) => renameFolder(folder, typed),
+        () => {
+          renamingFolder = null;
+          renderFileList();
+        }));
+      fileFolderListEl.appendChild(item);
+      continue;
+    }
+
+    // Under its listed parent, a subfolder shows only its own name.
+    const isOn = folderFilter === folder;
+    const parent = listedParentFolder(folder, counts);
+    let label = folder;
+    if (parent !== null) label = folder.slice(parent.length + SUBFOLDER_SEPARATOR.length);
+    const item = buildPlaceRow({
+      label,
+      icon: isOn ? "folder-open" : "folder",
+      count,
+      isOn,
+      onOpen: () => openFolder(folder),
+    });
+    item.querySelector(".folder-open-btn").title = folder;
+    if (parent !== null) {
+      const depth = folder.split(SUBFOLDER_SEPARATOR).length - 1;
+      item.classList.add("subfolder");
+      item.style.setProperty("--folder-depth", String(depth));
+    }
+    if (hasListedSubfolder(folder, counts)) {
+      const collapsed = collapsedFolders.has(folder);
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "folder-toggle";
+      const toggleLabel = collapsed ? `Show folders in ${folder}` : `Hide folders in ${folder}`;
+      toggle.title = toggleLabel;
+      toggle.setAttribute("aria-label", toggleLabel);
+      toggle.setAttribute("aria-expanded", String(!collapsed));
+      toggle.appendChild(faIcon(collapsed ? "chevron-right" : "chevron-down"));
+      toggle.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleFolderCollapsed(folder);
+      });
+      item.prepend(toggle);
+    }
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "folder-more";
+    more.title = `More for ${folder}`;
+    more.setAttribute("aria-label", `More for ${folder}`);
+    more.setAttribute("aria-haspopup", "menu");
+    more.appendChild(faIcon("ellipsis"));
+    more.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openFileMenu(more, folderMenuItems(folder, count));
+    });
+    item.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      openFileMenu(more, folderMenuItems(folder, count), pointerOf(event));
+    });
+    item.appendChild(more);
+    makeDropTarget(item, folder);
+    fileFolderListEl.appendChild(item);
+  }
+}
+
+// The Folders heading hides or shows the whole folder list.
+const FOLDERS_HIDDEN_KEY = "filesFoldersHidden";
+const foldersToggleEl = document.getElementById("file-folders-toggle");
+
+function setFoldersHidden(hidden) {
+  fileFolderListEl.hidden = hidden;
+  foldersToggleEl.setAttribute("aria-expanded", String(!hidden));
+  foldersToggleEl.title = hidden ? "Show folders" : "Hide folders";
+  foldersToggleEl.querySelector("i").className = hidden ? "fa-solid fa-chevron-right" : "fa-solid fa-chevron-down";
+}
+
+try {
+  setFoldersHidden(localStorage.getItem(FOLDERS_HIDDEN_KEY) === "1");
+} catch {
+  /* blocked storage: the folder list starts open */
+}
+
+foldersToggleEl.addEventListener("click", () => {
+  const hidden = !fileFolderListEl.hidden;
+  setFoldersHidden(hidden);
+  try {
+    localStorage.setItem(FOLDERS_HIDDEN_KEY, hidden ? "1" : "0");
+  } catch {
+    /* blocked storage: the folder list opens again next time */
+  }
+});
+
+document.getElementById("file-new-folder").addEventListener("click", () => {
+  setFoldersHidden(false);
+  creatingFolder = true;
+  renderFileList();
+});
+
+// ---- filters above the list ----
 
 // The type menu lists only the types the library has, with how many of each.
 function renderKindFilter() {
@@ -2983,6 +5915,33 @@ function toggleTagFilter(tag) {
   renderFileList();
 }
 
+// The column headings sort; a second click on the same one flips the order.
+const SORT_DEFAULT_DIRECTION = { name: "asc", address: "asc", size: "desc", date: "desc" };
+
+function renderSortHeadings() {
+  const [key, direction] = fileSortEl.value.split("-");
+  for (const heading of document.querySelectorAll("#file-list-head .col-sort")) {
+    const isOn = heading.dataset.sort === key;
+    heading.classList.toggle("on", isOn);
+    const label = heading.textContent;
+    heading.replaceChildren(document.createTextNode(label));
+    if (isOn) heading.appendChild(faIcon(direction === "asc" ? "arrow-up" : "arrow-down"));
+  }
+}
+
+for (const heading of document.querySelectorAll("#file-list-head .col-sort")) {
+  heading.addEventListener("click", () => {
+    const [key, direction] = fileSortEl.value.split("-");
+    const column = heading.dataset.sort;
+    let nextDirection = SORT_DEFAULT_DIRECTION[column];
+    if (key === column) nextDirection = direction === "asc" ? "desc" : "asc";
+    fileSortEl.value = `${column}-${nextDirection}`;
+    renderFileList();
+  });
+}
+
+// ---- tags on one row ----
+
 async function saveFileTags(file, tags) {
   const res = await fetch(`/api/files/${encodeURIComponent(file.name)}/tags`, {
     method: "PUT",
@@ -3006,21 +5965,6 @@ async function changeFileTags(file, tags) {
   renderFileList();
 }
 
-// The button that opens a file's tags for editing.
-function buildTagEditButton(file) {
-  const edit = document.createElement("button");
-  edit.type = "button";
-  edit.className = "tag-edit-btn";
-  const hasTags = file.tags.length > 0;
-  edit.replaceChildren(faIcon(hasTags ? "pen" : "plus"), document.createTextNode(hasTags ? " Edit tags" : " Add tag"));
-  edit.addEventListener("click", () => {
-    tagEditingName = file.name;
-    focusTagInput = true;
-    renderFileList();
-  });
-  return edit;
-}
-
 // A tagged row's third line: its tags as chips (click one to filter by it).
 function buildTagPills(file) {
   const line = document.createElement("div");
@@ -3035,7 +5979,6 @@ function buildTagPills(file) {
     chip.addEventListener("click", () => toggleTagFilter(tag));
     line.appendChild(chip);
   }
-  line.appendChild(buildTagEditButton(file));
   return line;
 }
 
@@ -3085,6 +6028,7 @@ function buildTagEditor(file) {
       e.preventDefault();
       addTyped();
     } else if (e.key === "Escape") {
+      e.stopPropagation();
       tagEditingName = null;
       renderFileList();
     }
@@ -3107,17 +6051,92 @@ function buildTagEditor(file) {
   return line;
 }
 
-function describeFileOrigin(file) {
-  const when = new Date(file.added * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
-  let origin = "Uploaded";
-  if (file.source === "chat") {
-    origin = file.chat_title ? `Saved from “${file.chat_title}”` : "Saved from a chat";
+// ---- one row ----
+
+function startRenameFile(file) {
+  renamingName = file.name;
+  tagEditingName = null;
+  renderFileList();
+}
+
+function formatAddedDate(seconds) {
+  const added = new Date(seconds * 1000);
+  const sameYear = added.getFullYear() === new Date().getFullYear();
+  const options = sameYear ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" };
+  return added.toLocaleDateString([], options);
+}
+
+// Plain click on a row's checkbox toggles it; shift-click ticks every row
+// between it and the last one clicked.
+function clickSelect(name, withShift) {
+  if (withShift && lastClickedName !== null) {
+    const names = [];
+    for (const file of visibleFiles) names.push(file.name);
+    const from = names.indexOf(lastClickedName);
+    const to = names.indexOf(name);
+    if (from !== -1 && to !== -1) {
+      const start = Math.min(from, to);
+      const end = Math.max(from, to);
+      for (let index = start; index <= end; index++) selectedFiles.add(names[index]);
+      renderFileList();
+      return;
+    }
   }
-  return `${formatSize(file.size)} · ${origin} · ${when}`;
+  if (selectedFiles.has(name)) selectedFiles.delete(name);
+  else selectedFiles.add(name);
+  lastClickedName = name;
+  renderFileList();
+}
+
+// A row's tags, after its name: the first one, then how many more.
+const ROW_TAG_LIMIT = 1;
+
+function buildRowTags(file) {
+  const tags = el("span", "row-tags");
+  let shown = 0;
+  for (const tag of file.tags) {
+    if (shown === ROW_TAG_LIMIT) break;
+    const chip = el("button", "tag-pill", tag);
+    chip.type = "button";
+    chip.classList.toggle("on", tagFilter.has(tag));
+    chip.title = `Show files tagged ${tag}`;
+    chip.addEventListener("click", () => toggleTagFilter(tag));
+    tags.appendChild(chip);
+    shown += 1;
+  }
+  const hidden = file.tags.length - shown;
+  if (hidden > 0) {
+    const more = el("span", "row-tags-more", `+${hidden}`);
+    more.title = file.tags.slice(shown).join(", ");
+    tags.appendChild(more);
+  }
+  return tags;
+}
+
+// The answer a file was saved from, as round.step; a dash when it has none.
+function buildAddressCell(file) {
+  const cell = el("span", "col-address");
+  if (file.address) cell.appendChild(buildAddressLink(file.address));
+  else cell.appendChild(el("span", "no-address", "—"));
+  return cell;
 }
 
 function buildFileRow(f) {
   const li = document.createElement("li");
+  li.dataset.name = f.name;
+  li.classList.toggle("selected", selectedFiles.has(f.name));
+  li.classList.toggle("previewing", viewedUserFileName() === f.name);
+  li.draggable = renamingName !== f.name;
+
+  const check = document.createElement("input");
+  check.type = "checkbox";
+  check.className = "file-check";
+  check.checked = selectedFiles.has(f.name);
+  check.setAttribute("aria-label", `Select ${f.name}`);
+  check.addEventListener("click", (event) => {
+    event.preventDefault(); // the render sets it
+    clickSelect(f.name, event.shiftKey);
+  });
 
   const icon = document.createElement("span");
   icon.className = "file-icon";
@@ -3125,133 +6144,502 @@ function buildFileRow(f) {
 
   const meta = document.createElement("span");
   meta.className = "meta";
-  const name = document.createElement("span");
-  name.className = "name";
-  name.textContent = f.name;
-  name.title = f.name;
-  const detail = document.createElement("span");
-  detail.className = "size";
-  const detailText = document.createElement("span");
-  detailText.className = "size-text";
-  detailText.textContent = describeFileOrigin(f);
-  detail.appendChild(detailText);
-  meta.append(name, detail);
-  // An untagged row stays two lines: its "Add tag" button sits beside the details.
-  if (tagEditingName === f.name) {
-    meta.appendChild(buildTagEditor(f));
-  } else if (f.tags.length > 0) {
-    meta.appendChild(buildTagPills(f));
+  if (renamingName === f.name) {
+    meta.appendChild(buildInlineNameInput("rename-input", f.name, `Rename ${f.name}`,
+      (typed) => renameFile(f, typed),
+      () => {
+        renamingName = null;
+        renderFileList();
+      }));
   } else {
-    detail.appendChild(buildTagEditButton(f));
+    const name = el("button", "name-btn", f.name);
+    name.type = "button";
+    name.title = `Preview ${f.name}`;
+    name.addEventListener("click", () => previewFile(f.name));
+    meta.appendChild(name);
+    if (f.tags.length > 0) meta.appendChild(buildRowTags(f));
   }
 
+  const address = buildAddressCell(f);
+  const size = el("span", "col-size", formatFileSize(f.size));
+  const date = el("span", "col-date", formatAddedDate(f.added));
+  date.title = new Date(f.added * 1000).toLocaleString();
+
   const toggle = document.createElement("button");
+  toggle.type = "button";
   toggle.className = "attach-toggle";
-  const renderToggle = () => {
-    const on = attached.has(f.name);
-    toggle.classList.toggle("on", on);
-    toggle.replaceChildren(
-      ...(on ? [faIcon("check"), document.createTextNode(" Attached")] : [document.createTextNode("Attach")])
-    );
-  };
-  toggle.addEventListener("click", () => {
-    if (attached.has(f.name)) attached.delete(f.name);
-    else attached.add(f.name);
-    renderToggle();
-    updateAttachHint();
-    saveAttached();
-    renderFileList(); // refresh the attach-all label/count too
-  });
-  renderToggle();
-  toggle.disabled = attachmentsLocked;
+  const on = attached.has(f.name);
+  toggle.classList.toggle("on", on);
+  toggle.replaceChildren(
+    ...(on ? [faIcon("check"), document.createTextNode(" Attached")] : [document.createTextNode("Attach")])
+  );
+  toggle.addEventListener("click", () => toggleAttached([f.name], !attached.has(f.name)));
 
-  const remove = document.createElement("button");
-  remove.className = "file-remove";
-  remove.replaceChildren(faIcon("xmark"));
-  remove.title = `Remove ${f.name}`;
-  remove.addEventListener("click", async () => {
-    const ok = await confirmModal(
-      `This permanently deletes "${f.name}" from disk — it'll disappear from ` +
-        `the file list and from any chat that has it attached. This can't be undone.`
-    );
-    if (!ok) return;
-    remove.disabled = true;
-    try {
-      const res = await fetch(`/api/files/${encodeURIComponent(f.name)}`, { method: "DELETE" });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || `server returned HTTP ${res.status}`);
-      attached.delete(f.name);
-      removeFromSavedAttachments(f.name);
-      updateAttachHint();
-      saveAttached();
-      await refreshFiles();
-    } catch (err) {
-      remove.disabled = false;
-      uploadStatus.textContent = `Couldn't delete ${f.name}: ${err.message || err}`;
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "file-more";
+  more.title = "More actions";
+  more.setAttribute("aria-label", `More actions for ${f.name}`);
+  more.setAttribute("aria-haspopup", "menu");
+  more.appendChild(faIcon("ellipsis"));
+  more.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openFileMenu(more, fileMenuItems(f));
+  });
+
+  // A click on the row previews it. Shift-click ticks a range and
+  // Cmd/Ctrl-click ticks just this one, as in a file manager.
+  li.addEventListener("click", (event) => {
+    if (event.target.closest("button, input, a")) return;
+    if (event.shiftKey) {
+      clickSelect(f.name, true);
+      return;
     }
+    if (event.metaKey || event.ctrlKey) {
+      clickSelect(f.name, false);
+      return;
+    }
+    lastClickedName = f.name;
+    previewFile(f.name);
+  });
+  li.addEventListener("dblclick", (event) => {
+    if (event.target.closest("button, input, a")) return;
+    openLibraryFile(f);
+  });
+  li.addEventListener("contextmenu", (event) => {
+    if (event.target.closest("input")) return;
+    event.preventDefault();
+    openFileMenu(more, fileMenuItems(f), pointerOf(event));
   });
 
-  li.append(icon, meta, toggle, remove);
+  // Dragging a ticked row takes every ticked file along.
+  li.addEventListener("dragstart", (event) => {
+    const names = selectedFiles.has(f.name) ? [...selectedFiles] : [f.name];
+    event.dataTransfer.setData(FILE_DRAG_TYPE, JSON.stringify(names));
+    event.dataTransfer.setData("text/plain", names.join("\n"));
+    event.dataTransfer.effectAllowed = "move";
+    li.classList.add("dragging");
+  });
+  li.addEventListener("dragend", () => li.classList.remove("dragging"));
+
+  li.append(check, icon, meta, address, size, date, toggle, more);
   return li;
 }
 
+// ---- the preview pane: the clicked file, its address and details ----
+
+function previewFile(name) {
+  openViewer({ kind: "library", name: name, list: "files" });
+}
+
+// Dragging the pane's left edge sets its width, kept for next time.
+function buildPaneResizer() {
+  const handle = el("div", "pane-resize");
+  handle.title = "Drag to resize";
+  handle.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    handle.classList.add("dragging");
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (!handle.hasPointerCapture(event.pointerId)) return;
+    const widest = window.innerWidth * 0.7;
+    const wanted = window.innerWidth - event.clientX;
+    const width = Math.round(Math.min(Math.max(wanted, 320), widest));
+    document.documentElement.style.setProperty("--viewer-width", `${width}px`);
+  });
+  handle.addEventListener("pointerup", (event) => {
+    handle.releasePointerCapture(event.pointerId);
+    handle.classList.remove("dragging");
+    try {
+      const width = parseInt(document.documentElement.style.getPropertyValue("--viewer-width"), 10);
+      if (width > 0) localStorage.setItem(VIEWER_WIDTH_KEY, String(width));
+    } catch {
+      /* blocked storage: the width resets next time */
+    }
+  });
+  return handle;
+}
+
+
+function buildPreviewFact(label, ...content) {
+  const fact = el("div", "fact");
+  fact.appendChild(el("dt", null, label));
+  const value = el("dd");
+  value.append(...content);
+  fact.appendChild(value);
+  return fact;
+}
+
+// The address in full (chat.round.step), which opens that answer, and a copy button.
+function buildPreviewAddress(file) {
+  if (!file.address) {
+    const text = file.source === "chat" ? "Not recorded" : "None, it was uploaded";
+    return [el("span", "no-address", text)];
+  }
+  const address = el("button", "preview-address", file.address);
+  address.type = "button";
+  address.title = `Open the chat at ${file.address}`;
+  address.addEventListener("click", () => openAddress(file.address));
+  addAddressContextMenu(address, file.address);
+  const copy = el("button", "pane-link preview-address-copy");
+  copy.type = "button";
+  copy.title = "Copy the address";
+  copy.setAttribute("aria-label", "Copy the address");
+  copy.appendChild(faIcon("copy"));
+  copy.addEventListener("click", async () => {
+    await copyToClipboard(file.address);
+    copy.replaceChildren(faIcon("check"));
+    setTimeout(() => { copy.replaceChildren(faIcon("copy")); }, 1200);
+  });
+  return [address, copy];
+}
+
+function buildPreviewSource(file) {
+  if (file.source !== "chat") return [document.createTextNode("Uploaded")];
+  const parts = [document.createTextNode("Saved from chat")];
+  if (file.chat_id && file.chat_title) {
+    parts.push(document.createTextNode(" "));
+    const link = el("button", "pane-link", file.chat_title);
+    link.type = "button";
+    link.title = "Open this chat";
+    link.addEventListener("click", () => goToChat(file.chat_id));
+    parts.push(link);
+  }
+  return parts;
+}
+
+// The file a preprocessed copy was cleaned from: a link that shows it in
+// User Files, or just its name once it's gone.
+function buildPreviewOriginal(file) {
+  if (!fileByName(file.derived_from)) {
+    return [document.createTextNode(`${file.derived_from} (no longer in User Files)`)];
+  }
+  const link = el("button", "pane-link", file.derived_from);
+  link.type = "button";
+  link.title = `Show ${file.derived_from} in User Files`;
+  link.addEventListener("click", () => showInUserFiles(file.derived_from));
+  return [link];
+}
+
+function buildPreviewTags(file) {
+  if (tagEditingName === file.name) return [buildTagEditor(file)];
+  const parts = [];
+  if (file.tags.length > 0) parts.push(buildTagPills(file));
+  const edit = el("button", "tag-edit-btn");
+  edit.type = "button";
+  const hasTags = file.tags.length > 0;
+  edit.replaceChildren(faIcon(hasTags ? "pen" : "plus"), document.createTextNode(hasTags ? " Edit" : " Add tag"));
+  edit.addEventListener("click", () => {
+    tagEditingName = file.name;
+    focusTagInput = true;
+    renderFileList();
+  });
+  parts.push(edit);
+  return parts;
+}
+
+// Greyed out for a type the app can't show.
+function buildOpenLargeButton(fileName, onOpen) {
+  const open = buildPaneButton("expand", "Open large", onOpen);
+  const ext = fileName.split(".").pop().toLowerCase();
+  if (!VIEWABLE_EXT.has(ext)) {
+    open.disabled = true;
+    open.title = "No preview for this type of file";
+  }
+  return open;
+}
+
+// A User File is in the app already; this matches an output's saved button.
+function buildAlreadySavedButton() {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "save-app-btn saved";
+  button.title = "In User Files";
+  button.outputFiles = []; // nothing to save, so syncSaveButtons keeps it saved
+  button.replaceChildren(faIcon("check"), document.createTextNode("Saved to app"));
+  return button;
+}
+
+function buildAttachButton(fileName) {
+  const isAttached = attached.has(fileName);
+  const attach = el("button", "pane-btn");
+  attach.type = "button";
+  attach.classList.toggle("on", isAttached);
+  attach.replaceChildren(
+    faIcon(isAttached ? "check" : "paperclip"),
+    document.createTextNode(isAttached ? " Attached" : " Attach"),
+  );
+  attach.addEventListener("click", () => toggleAttached([fileName], !isAttached));
+  return attach;
+}
+
+// The body is kept while the same file stays open, so tagging or attaching
+// it doesn't reload the preview or lose an image's zoom.
+// `url` and `key` default to a User File's; a run's output passes its own.
+function previewBodyFor(file, paneState, { url = libraryFileUrl(file.name), key = file.name } = {}) {
+  if (paneState.bodyName === key && paneState.bodyEl) return paneState.bodyEl;
+  paneState.bodyName = key;
+  const body = el("div", "preview-body pane-body");
+  paneState.bodyEl = body;
+  const ext = file.name.split(".").pop().toLowerCase();
+  if (!VIEWABLE_EXT.has(ext)) {
+    body.appendChild(el("div", "pane-no-preview", "No preview for this type of file. Download it to open it."));
+    return body;
+  }
+  body.appendChild(el("div", "preview-loading", "Loading…"));
+  buildPreviewContent(url, file.name).then((content) => {
+    if (paneState.bodyEl === body) body.replaceChildren(content);
+  });
+  return body;
+}
+
+// Fills a preview pane with one file: its name, actions, address and
+// details, then the preview itself. The chat's Files tab shows tags without
+// the editor, which lives on the User Files page.
+function buildPaneStepper(index, count, onStep) {
+  const stepper = el("div", "pane-stepper");
+  const previous = el("button", "pane-step");
+  previous.type = "button";
+  previous.title = "Previous file (↑)";
+  previous.setAttribute("aria-label", "Previous file");
+  previous.appendChild(faIcon("chevron-up"));
+  // A file no longer in the list (index -1) can step back into it either way.
+  const inList = index >= 0;
+  previous.disabled = count === 0 || (inList && index <= 0);
+  previous.addEventListener("click", () => onStep(-1));
+  const next = el("button", "pane-step");
+  next.type = "button";
+  next.title = "Next file (↓)";
+  next.setAttribute("aria-label", "Next file");
+  next.appendChild(faIcon("chevron-down"));
+  next.disabled = count === 0 || (inList && index >= count - 1);
+  next.addEventListener("click", () => onStep(1));
+  const positionText = inList ? `${index + 1} of ${count}` : "Not in list";
+  stepper.append(previous, el("span", "pane-position", positionText), next);
+  return stepper;
+}
+
+// One preview pane for every file list: the Files page, the chat's Files
+// tab and its Outputs tab. `pane` says what to show (see viewerPane): its
+// name, address, actions and details.
+function fillPreviewPane(paneEl, pane, paneState, { onClose, position, resizable = false }) {
+  const head = el("div", "pane-head");
+  const icon = el("span", "file-icon");
+  icon.appendChild(faIcon(fileIconClass(pane.name)));
+  const name = el("h3", "pane-name", pane.name);
+  name.title = pane.title;
+  const close = el("button", "pane-close");
+  close.type = "button";
+  close.title = "Close the preview";
+  close.setAttribute("aria-label", "Close the preview");
+  close.appendChild(faIcon("xmark"));
+  close.addEventListener("click", onClose);
+  head.append(icon, name);
+  if (position) head.appendChild(buildPaneStepper(position.index, position.count, position.onStep));
+  head.appendChild(close);
+
+  const actions = el("div", "pane-actions");
+  actions.append(...pane.actions);
+
+  const facts = el("dl", "pane-facts");
+  facts.append(...pane.facts);
+
+  const body = previewBodyFor({ name: pane.name }, paneState, { url: pane.url, key: pane.key });
+  paneEl.replaceChildren(head, actions, facts, body);
+  if (resizable) paneEl.appendChild(buildPaneResizer());
+}
+
+function buildPaneButton(icon, label, onClick) {
+  const button = el("button", "pane-btn");
+  button.type = "button";
+  button.replaceChildren(faIcon(icon), document.createTextNode(` ${label}`));
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function indexOfName(files, name) {
+  for (let index = 0; index < files.length; index++) {
+    if (files[index].name === name) return index;
+  }
+  return -1;
+}
+
+
+// ---- the whole page ----
+
+function placeTitle() {
+  if (folderFilter !== null) return folderFilter;
+  for (const view of LIBRARY_VIEWS) {
+    if (view.id === libraryView) return view.label;
+  }
+  return "All files";
+}
+
+function emptyListText() {
+  if (allFiles.length === 0) return "No files yet. Upload some, or use “Save to app” on a file an agent made.";
+  if (anyFileFilter()) return "No files match these filters";
+  if (folderFilter !== null) return "This folder is empty. Drop files here, or drag files onto it in the list on the left.";
+  if (libraryView === "attached") return "Nothing is attached to this chat yet.";
+  return "No files here";
+}
+
+function renderSelectionBar() {
+  for (const name of [...selectedFiles]) {
+    if (!visibleFiles.some((file) => file.name === name)) selectedFiles.delete(name);
+  }
+  const count = selectedFiles.size;
+  // Always shown, so the list doesn't jump; the actions wait for a selection.
+  fileSelectionBar.classList.toggle("empty", count === 0);
+  fileSelectionCount.textContent = count === 0
+    ? "No files selected. Tick some to act on them."
+    : `${pluralFiles(count)} selected`;
+  let attachedCount = 0;
+  for (const name of selectedFiles) {
+    if (attached.has(name)) attachedCount += 1;
+  }
+  for (const button of fileSelectionBar.querySelectorAll("button[data-action]")) {
+    button.disabled = count === 0;
+  }
+  fileSelectionBar.querySelector('[data-action="attach"]').hidden = count > 0 && attachedCount === count;
+  fileSelectionBar.querySelector('[data-action="detach"]').hidden = attachedCount === 0;
+  fileSelectionBar.querySelector('[data-action="clear"]').hidden = count === 0;
+
+  fileSelectAllEl.disabled = visibleFiles.length === 0;
+  fileSelectAllEl.checked = visibleFiles.length > 0 && count === visibleFiles.length;
+  fileSelectAllEl.indeterminate = count > 0 && count < visibleFiles.length;
+}
+
 function renderFileList() {
+  renderLibraryList();
+  renderFolderList();
   renderKindFilter();
   renderTagFilters();
-  const visible = filteredFiles();
+  renderSortHeadings();
+  visibleFiles = filteredFiles();
+  renderSelectionBar();
 
-  // "Attach All" acts on whatever's currently visible (filtered), and
-  // flips to "Detach All" once every visible file is already attached.
-  const allVisibleAttached = visible.length > 0 && visible.every((f) => attached.has(f.name));
+  fileLocationEl.textContent = placeTitle();
+  fileLocationEl.title = placeTitle();
+
+  // "Attach all" acts on whatever's currently visible (filtered), and
+  // flips to "Detach all" once every visible file is already attached.
+  const allVisibleAttached = visibleFiles.length > 0 && visibleFiles.every((f) => attached.has(f.name));
   attachAllBtn.textContent = allVisibleAttached ? "Detach all" : "Attach all";
   attachAllBtn.classList.toggle("all-on", allVisibleAttached);
-  attachAllBtn.disabled = visible.length === 0 || attachmentsLocked;
+  attachAllBtn.disabled = visibleFiles.length === 0;
 
-  fileCountEl.textContent = allFiles.length
-    ? `${visible.length} of ${allFiles.length} shown · ${attached.size} attached`
-    : "";
+  let countText = "";
+  if (allFiles.length) {
+    let shownBytes = 0;
+    for (const file of visibleFiles) shownBytes += file.size;
+    countText = `${pluralFiles(visibleFiles.length)} · ${formatFileSize(shownBytes)} · ${attached.size} attached`;
+  }
+  fileCountEl.textContent = countText;
   fileClearFiltersBtn.hidden = !anyFileFilter();
 
-  fileList.innerHTML = "";
-  for (const f of visible) {
+  fileList.replaceChildren();
+  for (const f of visibleFiles) {
     fileList.appendChild(buildFileRow(f));
   }
-  if (allFiles.length === 0) {
-    fileList.innerHTML = '<li class="empty">No files yet. Upload some, or use “Save to app” on a file an agent made.</li>';
-  } else if (visible.length === 0) {
-    fileList.innerHTML = '<li class="empty">No files match these filters</li>';
+  if (visibleFiles.length === 0) {
+    fileList.appendChild(el("li", "empty", emptyListText()));
   }
+  renderRhsFilePreviewer();
 }
 
 attachAllBtn.addEventListener("click", () => {
-  const visible = filteredFiles();
-  const allVisibleAttached = visible.length > 0 && visible.every((f) => attached.has(f.name));
-  for (const f of visible) {
-    if (allVisibleAttached) attached.delete(f.name);
-    else attached.add(f.name);
+  const allVisibleAttached = visibleFiles.length > 0 && visibleFiles.every((f) => attached.has(f.name));
+  const names = [];
+  for (const file of visibleFiles) names.push(file.name);
+  toggleAttached(names, !allVisibleAttached);
+});
+
+fileSelectAllEl.addEventListener("change", () => {
+  const selectAll = selectedFiles.size < visibleFiles.length;
+  selectedFiles.clear();
+  if (selectAll) {
+    for (const file of visibleFiles) selectedFiles.add(file.name);
   }
-  updateAttachHint();
-  saveAttached();
   renderFileList();
 });
+
+fileSelectionBar.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  const names = [...selectedFiles];
+  const action = button.dataset.action;
+  if (action === "attach") toggleAttached(names, true);
+  else if (action === "detach") toggleAttached(names, false);
+  else if (action === "move") openFileMenu(button, moveMenuItems(names));
+  else if (action === "tag") openFileMenu(button, tagMenuItems(names));
+  else if (action === "download") downloadFiles(names);
+  else if (action === "delete") deleteFiles(names);
+  else if (action === "clear") {
+    selectedFiles.clear();
+    renderFileList();
+  }
+});
+
 fileSearchEl.addEventListener("input", renderFileList);
 fileSortEl.addEventListener("change", renderFileList);
-fileScopeEl.addEventListener("change", renderFileList);
 fileKindEl.addEventListener("change", renderFileList);
 fileClearFiltersBtn.addEventListener("click", () => {
   fileSearchEl.value = "";
-  fileScopeEl.value = "all";
   fileKindEl.value = "all";
   tagFilter.clear();
   renderFileList();
 });
 
+// Keys on the files page, when no text box has focus: Cmd/Ctrl+A ticks every
+// file shown, Delete removes the ticked ones, F2 renames the one ticked file,
+// / jumps to search, and Esc closes the menu, then clears the selection.
+document.addEventListener("keydown", (event) => {
+  if (!filesPanel.classList.contains("active")) return;
+  if (confirmModalEl.classList.contains("show") || previewModal.classList.contains("show")) return;
+  if (event.key === "Escape" && !fileMenuEl.hidden) {
+    closeFileMenu();
+    event.stopImmediatePropagation();
+    return;
+  }
+  const typing = event.target.closest?.("input, textarea, select, [contenteditable='true']");
+  if (typing) return;
+  if (event.key === "Escape" && selectedFiles.size > 0) {
+    selectedFiles.clear();
+    renderFileList();
+    event.stopImmediatePropagation();
+  } else if (event.key === "Escape" && viewerRef !== null) {
+    closeViewer();
+    event.stopImmediatePropagation();
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    stepViewer("files", event.key === "ArrowDown" ? 1 : -1);
+  } else if (event.key === "Enter" && viewerRef !== null && !event.target.closest?.("button, a")) {
+    event.preventDefault();
+    openViewerLarge();
+  } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
+    event.preventDefault();
+    for (const file of visibleFiles) selectedFiles.add(file.name);
+    renderFileList();
+  } else if ((event.key === "Delete" || event.key === "Backspace") && selectedFiles.size > 0) {
+    event.preventDefault();
+    deleteFiles([...selectedFiles]);
+  } else if (event.key === "F2" && selectedFiles.size === 1) {
+    event.preventDefault();
+    startRenameFile(fileByName([...selectedFiles][0]));
+  } else if (event.key === "/") {
+    event.preventDefault();
+    fileSearchEl.focus();
+  }
+}, true);
+
 async function refreshFiles() {
   try {
     const res = await fetch("/api/files");
     if (!res.ok) throw new Error(`server returned HTTP ${res.status}`);
-    const { files } = await res.json();
+    const { files, folders } = await res.json();
     allFiles = files || [];
+    madeFolders = folders || [];
     filesLoaded = true;
     savedOutputKeys.clear();
     for (const file of allFiles) {
@@ -3263,25 +6651,35 @@ async function refreshFiles() {
     renderFileList();
   } catch (err) {
     const detail = err instanceof TypeError
-      ? "can't reach the server — is it still running?"
+      ? "can't reach the server. Is it still running?"
       : err.message || String(err);
-    fileList.innerHTML = `<li class="empty">Could not load file list: ${detail}</li>`;
+    fileList.replaceChildren(el("li", "empty", `Could not load file list: ${detail}`));
   }
 }
+
+restoreFilePlace();
 
 // The Files tab's status line isn't visible from the Task tab, so uploads
 // started there report here too. A success shows as chips instead.
 const taskUploadStatus = document.getElementById("task-upload-status");
 
+const attachmentsUploadStatus = document.getElementById("attachments-upload-status");
+
 function setTaskUploadStatus(text) {
   taskUploadStatus.textContent = text;
   taskUploadStatus.hidden = !text;
+  attachmentsUploadStatus.textContent = text;
+  attachmentsUploadStatus.hidden = !text;
 }
 
-async function uploadFiles(files) {
+// `folder` puts the uploads in that folder; without one they file under the
+// open chat (or Unsorted).
+async function uploadFiles(files, { folder = null } = {}) {
   if (!files.length) return;
   const form = new FormData();
   for (const f of files) form.append("files", f);
+  if (currentChatId) form.append("chat_id", currentChatId);
+  if (folder !== null) form.append("folder", folder);
   uploadStatus.textContent = "Uploading…";
   setTaskUploadStatus("Uploading…");
   try {
@@ -3290,13 +6688,9 @@ async function uploadFiles(files) {
     if (data.error) throw new Error(data.error);
     uploadStatus.textContent = `Uploaded: ${data.saved.join(", ")}`;
     setTaskUploadStatus("");
-    if (attachmentsLocked) {
-      setTaskUploadStatus("Saved to User Files, but not attached: this chat's attachments are locked.");
-    } else {
-      for (const name of data.saved) attached.add(name);
-      updateAttachHint();
-      saveAttached();
-    }
+    for (const name of data.saved) attached.add(name);
+    updateAttachHint();
+    saveAttached();
     await refreshFiles();
   } catch (err) {
     uploadStatus.textContent = `Upload failed: ${err.message || err}`;
@@ -3304,7 +6698,19 @@ async function uploadFiles(files) {
   }
 }
 
-dropzone.addEventListener("click", () => fileInput.click());
+// The file picker is shared with the composer's attach menu, so the folder
+// the next pick goes into is set just before it opens.
+function pickFilesToUpload(folder) {
+  uploadTargetFolder = folder;
+  fileInput.click();
+}
+
+// From the files page, uploads land in the folder that's open.
+function openFolderForUpload() {
+  return filesPanel.classList.contains("active") ? folderFilter : null;
+}
+
+document.getElementById("file-upload-btn").addEventListener("click", () => pickFilesToUpload(openFolderForUpload()));
 const attachButton = document.getElementById("composer-attach");
 const attachMenu = document.getElementById("attach-menu");
 
@@ -3321,26 +6727,86 @@ document.addEventListener("click", () => setAttachMenuOpen(false));
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") setAttachMenuOpen(false);
 });
-document.getElementById("attach-upload").addEventListener("click", () => fileInput.click());
+document.getElementById("attach-upload").addEventListener("click", () => pickFilesToUpload(null));
 document.getElementById("attach-library").addEventListener("click", () => activateTab("files"));
 attachmentsChooseBtn.addEventListener("click", () => activateTab("files"));
+document.getElementById("attachments-upload").addEventListener("click", () => pickFilesToUpload(null));
 fileInput.addEventListener("change", () => {
-  uploadFiles([...fileInput.files]);
+  uploadFiles([...fileInput.files], { folder: uploadTargetFolder });
+  uploadTargetFolder = null;
   fileInput.value = "";
 });
-["dragenter", "dragover"].forEach((ev) =>
-  dropzone.addEventListener(ev, (e) => {
-    e.preventDefault();
-    dropzone.classList.add("dragover");
-  })
-);
-["dragleave", "drop"].forEach((ev) =>
-  dropzone.addEventListener(ev, (e) => {
-    e.preventDefault();
-    dropzone.classList.remove("dragover");
-  })
-);
-dropzone.addEventListener("drop", (e) => uploadFiles([...e.dataTransfer.files]));
+
+// Files from the computer can be dropped anywhere on the list side of the
+// files page; they go into the open folder.
+fileMainEl.addEventListener("dragover", (event) => {
+  if (!dragHasFiles(event)) return;
+  event.preventDefault();
+  fileMainEl.classList.add("dragover");
+});
+fileMainEl.addEventListener("dragleave", (event) => {
+  if (fileMainEl.contains(event.relatedTarget)) return;
+  fileMainEl.classList.remove("dragover");
+});
+fileMainEl.addEventListener("drop", (event) => {
+  fileMainEl.classList.remove("dragover");
+  if (!dragHasFiles(event)) return;
+  event.preventDefault();
+  uploadFiles([...event.dataTransfer.files], { folder: folderFilter });
+});
+
+// Files dropped on the chat's Files tab are uploaded and attached to the chat.
+const attachmentsPanel = document.getElementById("tab-attachments");
+attachmentsPanel.addEventListener("dragover", (event) => {
+  if (!dragHasFiles(event)) return;
+  event.preventDefault();
+  attachmentsPanel.classList.add("dragover");
+});
+attachmentsPanel.addEventListener("dragleave", (event) => {
+  if (attachmentsPanel.contains(event.relatedTarget)) return;
+  attachmentsPanel.classList.remove("dragover");
+});
+attachmentsPanel.addEventListener("drop", (event) => {
+  attachmentsPanel.classList.remove("dragover");
+  if (!dragHasFiles(event)) return;
+  event.preventDefault();
+  uploadFiles([...event.dataTransfer.files]);
+});
+
+// Keys on the chat's Files tab, when no text box has focus: up and down
+// step through the previews, Enter opens one large, Esc shuts the preview.
+document.addEventListener("keydown", (event) => {
+  if (!attachmentsPanel.classList.contains("active")) return;
+  if (previewModal.classList.contains("show") || confirmModalEl.classList.contains("show")) return;
+  if (event.target.closest?.("input, textarea, select, [contenteditable='true']")) return;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    stepViewer("attachments", event.key === "ArrowDown" ? 1 : -1);
+  } else if (event.key === "Escape" && viewerRef !== null) {
+    closeViewer();
+  } else if (event.key === "Enter" && viewerRef !== null && !event.target.closest?.("button, a")) {
+    event.preventDefault();
+    openViewerLarge();
+  }
+});
+
+// Keys on the Outputs tab, as on the Files tab: up and down step through the
+// previews, Enter opens one large, Esc shuts the preview.
+const outputsPanel = document.getElementById("tab-outputs");
+document.addEventListener("keydown", (event) => {
+  if (!outputsPanel.classList.contains("active")) return;
+  if (previewModal.classList.contains("show") || confirmModalEl.classList.contains("show")) return;
+  if (event.target.closest?.("input, textarea, select, [contenteditable='true']")) return;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    stepViewer("outputs", event.key === "ArrowDown" ? 1 : -1);
+  } else if (event.key === "Escape" && viewerRef !== null) {
+    closeViewer();
+  } else if (event.key === "Enter" && viewerRef !== null && !event.target.closest?.("button, a")) {
+    event.preventDefault();
+    openViewerLarge();
+  }
+});
 
 // Drag and paste anywhere on the Task tab. Dragged or pasted text is left
 // alone, so it still lands in the prompt as usual.
@@ -3502,6 +6968,14 @@ promptEl.addEventListener("keydown", (event) => {
     event.preventDefault();
     fillPrompt(lastUserPrompt);
   }
+  // Enter sends, Shift+Enter adds a line. An IME mid-composition keeps its Enter.
+  const isPlainEnter = event.key === "Enter" && !event.shiftKey && !event.altKey
+    && !event.metaKey && !event.ctrlKey && !event.isComposing;
+  if (isPlainEnter) {
+    event.preventDefault();
+    // Clicking goes through the button, so a disabled Send (busy, empty) does nothing.
+    runBtn.click();
+  }
 });
 updateRunEnabled();
 
@@ -3574,10 +7048,10 @@ function setRunning(running) {
   }
   const justFinished = runInProgress && !running;
   runInProgress = running;
+  renderDistillButton();
   if (justFinished && currentTabName === "taskspend") refreshSpendingStages();
   updateTaskStatus();
   updateRunEnabled();
-  forkChatBtn.disabled = running; // the server refuses to copy a live run
   stopBtn.hidden = !running;
   // A reconnect calls this mid-run, and must not undo a pending stop.
   const stopPending = stopQueued || (currentTaskId && stopRequestedTaskId === currentTaskId);
@@ -3597,7 +7071,7 @@ function setRunning(running) {
 async function rewindAndRetry(msgId, promptText) {
   const ok = await confirmModal(
     "This permanently deletes this message and everything after it in this " +
-      "chat — replies, trace, and any generated files — then re-sends the " +
+      "chat (replies, trace, and any generated files), then re-sends the " +
       "same prompt as a fresh run. This can't be undone.",
     { title: "Rewind and retry?", confirmLabel: "Rewind & retry" }
   );
@@ -3628,7 +7102,6 @@ async function runTask(prompt, options = {}) {
 
   setRunning(true);
   setFeaturesLocked(true); // what's sent below is what the chat keeps
-  setAttachmentsLocked(true);
   const chatModel = shownChatModel();
   lockedChatModel = chatModel;
   fillEfforts(); // disables the selects
@@ -3667,8 +7140,10 @@ async function runTask(prompt, options = {}) {
       }
       throw new Error(errorBody.error || `HTTP ${res.status}`);
     }
-    const { task_id, chat_id, error } = await res.json();
+    const { task_id, chat_id, address, attachment_change, error } = await res.json();
     if (error) throw new Error(error);
+    labelMessage(userDiv, address, Date.now() / 1000);
+    if (attachment_change) userDiv.before(buildAttachmentChangeLine(attachment_change));
     // Suggestions for the previous answer are out of date once a prompt is
     // sent. A failed send keeps them.
     for (const oldFollowups of messagesEl.querySelectorAll(".followups")) {
@@ -3692,7 +7167,6 @@ async function runTask(prompt, options = {}) {
   } catch (err) {
     setRunning(false);
     setFeaturesLocked(chatSettingsAreFixed(currentChatId));
-    setAttachmentsLocked(chatSettingsAreFixed(currentChatId));
     syncModelSelects(currentChatId);
     traceEnd();
     // The message was never sent, so it goes back to the prompt box instead
@@ -3747,7 +7221,7 @@ function attachStream(taskId) {
       if (msg.step.kind === "question" || msg.step.kind === "answer") {
         showTurnStep(msg.step);
       } else {
-        traceLine(msg.step.kind, msg.step.text, msg.step.t);
+        traceLine(msg.step.kind, msg.step.text, msg.step.t, msg.step.address);
       }
     }
     if (msg.status) {
@@ -3756,15 +7230,16 @@ function attachStream(taskId) {
       setRunning(false);
       traceEnd();
       if (msg.status === "done") {
-        const answerDiv = addMessage("assistant", msg.result, false, msg.files);
+        const answerDiv = addMessage("assistant", msg.result, false, msg.files, null, null, { address: msg.address, flag: msg.flag, stages: msg.stages });
         renderFollowups(answerDiv, msg.files);
+        if (msg.flag) refreshFlaggedAnswers();
         traceEl.classList.remove("open");
       } else if (msg.cancelled && msg.error === STOPPED_ERROR_TEXT) {
         // Checked by text too: a real failure that lands just after the user
         // pressed Stop should still be shown as that failure.
-        addMessage("assistant", "Stopped by user", false, msg.files, null, null, { stopped: true });
+        addMessage("assistant", "Stopped by user", false, msg.files, null, null, { stopped: true, address: msg.address });
       } else {
-        addMessage("assistant", msg.error || "task failed", true, msg.files);
+        addMessage("assistant", msg.error || "task failed", true, msg.files, null, null, { address: msg.address });
       }
     }
     if (msg.error && !msg.status) {
@@ -3823,9 +7298,10 @@ function showTurnStep(step) {
     key = `a${runAnswerCount}`;
     runAnswerCount += 1;
   }
-  if (!messagesEl.querySelector(`[data-run-turn="${key}"]`)) {
-    addTurnMessage(step.kind, step.text, key);
-  }
+  let bubble = messagesEl.querySelector(`[data-run-turn="${key}"]`);
+  if (!bubble) bubble = addTurnMessage(step.kind, step.text, key);
+  // A reply shows as soon as it's sent; its address comes back with the step.
+  labelMessage(bubble, step.address, step.t);
   if (step.kind === "question") {
     hideThinking();
     setTraceStatus("waiting for your reply");
@@ -3940,7 +7416,7 @@ function pollDl(hidden = false) {
         }
         dlFill.style.width = "100%";
         dlPercent.textContent = "100%";
-        dlNote.textContent = "Data lake ready — you're all set.";
+        dlNote.textContent = "Data lake ready.";
         dlMiniRing.style.strokeDashoffset = 0;
         dlMiniPct.innerHTML = '<i class="fa-solid fa-check"></i>';
         dlMini.title = "Data lake ready";
@@ -4022,7 +7498,7 @@ function pollValidationQuietly() {
       pollDl(dlHidden);
     } else if (status.state === "missing" || status.state === "partial") {
       if (status.state === "partial") {
-        dlNote.textContent = `Found a partial download (${formatBytes(status.bytes)}) — downloading resumes it.`;
+        dlNote.textContent = `Found a partial download (${formatBytes(status.bytes)}). Downloading resumes it.`;
       }
       if (status.duplicates.length) {
         const paths = status.duplicates.map((duplicate) => duplicate.path).join(", ");
@@ -4068,7 +7544,7 @@ let currentEffort = null; // the level in effect on the server; null = default
 // The {model, effort} the selects are held on while this chat is locked.
 let lockedChatModel = null;
 const FAMILY_TITLE = "Model for new runs, on Bedrock. Switching applies to the next task.";
-const LOCKED_MODEL_TITLE = "Locked for this chat. Fork the chat to change it.";
+const LOCKED_MODEL_TITLE = "The model is locked for this chat. Fork the chat to try another.";
 
 function chatModelKey(chatId) {
   return `chatModel:${chatId}`;
@@ -4149,7 +7625,7 @@ function fillVersions(familyName, selectedId) {
     usable.find((v) => v.id === selectedId)?.id ?? usable[0]?.id ?? "";
   // Nothing to choose between: keep it visible, just inert.
   versionSelect.disabled = usable.length < 2;
-  versionSelect.title = `Version — ${versionSelect.value || "none available"}`;
+  versionSelect.title = `Version: ${versionSelect.value || "none available"}`;
   fillEfforts();
 }
 
@@ -4282,6 +7758,37 @@ familySelect.addEventListener("change", () => {
 });
 versionSelect.addEventListener("change", applyModel);
 
+// Settings page copies of the three selects: they mirror the composer's
+// (hidden) ones and forward a change to them, so one code path applies it.
+const settingsModelPairs = [
+  [document.getElementById("settings-model-family"), familySelect],
+  [document.getElementById("settings-model-version"), versionSelect],
+  [document.getElementById("settings-model-effort"), effortSelect],
+];
+
+function syncSettingsModel() {
+  for (const [settingsSelect, source] of settingsModelPairs) {
+    const copies = [];
+    for (const opt of source.options) {
+      const copy = option(opt.value, opt.textContent);
+      copy.disabled = opt.disabled;
+      copy.title = opt.title;
+      copies.push(copy);
+    }
+    settingsSelect.replaceChildren(...copies);
+    settingsSelect.value = source.value;
+    settingsSelect.disabled = source.disabled;
+    settingsSelect.title = source.title;
+  }
+}
+
+for (const [settingsSelect, source] of settingsModelPairs) {
+  settingsSelect.addEventListener("change", () => {
+    source.value = settingsSelect.value;
+    source.dispatchEvent(new Event("change"));
+  });
+}
+
 effortSelect.addEventListener("change", async () => {
   try {
     const res = await fetch("/api/effort", {
@@ -4316,6 +7823,7 @@ function chosenOption(select) {
 }
 
 function refreshModelPicker() {
+  syncSettingsModel();
   const family = chosenOption(familySelect);
   const version = chosenOption(versionSelect);
   const picked = Boolean(familySelect.value);
@@ -4425,7 +7933,7 @@ function syncModelMenu() {
   menuEffort.classList.toggle("off", effortSelect.disabled);
   if (flyoutFamily !== familySelect.value) {
     flyoutFamily = familySelect.value;
-    menuFlyout.replaceChildren(el("div", "mm-head", `${familySelect.value} versions`));
+    menuFlyout.replaceChildren(el("div", "mm-head", `${familySelect.value.charAt(0).toUpperCase()}${familySelect.value.slice(1)} versions`));
   }
   const flyoutRows = menuFlyout.querySelector(".mm-rows") || menuFlyout.appendChild(el("div", "mm-rows"));
   syncRows(flyoutRows, versionSelect, (opt) =>
@@ -4565,7 +8073,7 @@ function harnessItem(item) {
   });
   summary.append(
     statusIcon(item.error ? "fail" : "pass"),
-    el("span", "kind", item.kind === "recipes" ? "recipe" : "capability"),
+    el("span", "kind", item.kind === "recipes" ? "Recipe" : "Capability"),
     el("span", "name", item.name),
     el("span", "meta", `${formatBytes(item.size)} · ${saved}`),
   );
@@ -4934,36 +8442,278 @@ function shareRow(name, detail, share) {
   return row;
 }
 
+// One stage of a chat or run: its name and token counts, and on the right
+// its estimated cost with its share beneath.
 function stageRow(stage) {
   const cached = stage.cached_tokens ? ` (${stage.cached_tokens.toLocaleString()} cached)` : "";
-  const detail = `${stage.calls} calls · ${stage.input_tokens.toLocaleString()} in${cached} · ${stage.output_tokens.toLocaleString()} out`;
-  return shareRow(stage.name, detail, stage.share);
+  const calls = stage.calls === 1 ? "1 call" : `${stage.calls} calls`;
+  const detail = `${calls} · ${stage.input_tokens.toLocaleString()} tokens sent${cached} · ${stage.output_tokens.toLocaleString()} generated`;
+  const row = el("div", "spend-service spend-cost-row");
+  const label = el("div", "name", stage.name);
+  label.append(el("span", "detail", detail));
+  const amount = el("div", "amount", formatDollars(stage.cost));
+  amount.append(el("span", "detail", `${Math.round(stage.share * 100)}%`));
+  row.append(label, amount);
+  return row;
 }
 
-function runRow(run) {
-  const detail = `${run.model || "default model"} · ${formatWhen(run.at)}`;
-  return shareRow(run.user, detail, run.share);
+// How the run list is sorted and filtered, kept while the tab re-renders.
+let spendingRunSort = "newest";
+let spendingRunFilter = "";
+let spendingRuns = [];
+const openSpendingRuns = new Set(); // task ids whose stage rows are shown
+
+function formatDollars(amount) {
+  if (amount == null) return "—";
+  if (amount > 0 && amount < 0.01) return "<$0.01";
+  return `$${amount.toFixed(2)}`;
+}
+
+// The runs grouped into rounds: one question and everything it took to
+// answer it, which may be several runs (a retry, a reply to a question).
+function spendingRounds() {
+  const rounds = [];
+  const byAddress = new Map();
+  for (const run of spendingRuns) {
+    const key = run.address || run.task_id;
+    let round = byAddress.get(key);
+    if (!round) {
+      round = { key, address: run.address, prompt: run.prompt, runs: [], share: 0, cost: 0, costKnown: true, calls: 0, at: run.at };
+      byAddress.set(key, round);
+      rounds.push(round);
+    }
+    round.runs.push(run);
+    round.share += run.share;
+    round.calls += run.calls;
+    round.at = Math.max(round.at, run.at);
+    if (run.cost == null) round.costKnown = false;
+    else round.cost += run.cost;
+  }
+  return rounds;
+}
+
+function sortedSpendingRounds() {
+  const filter = spendingRunFilter.trim().toLowerCase();
+  const rounds = [];
+  for (const round of spendingRounds()) {
+    if (filter) {
+      const parts = [round.address, round.prompt];
+      for (const run of round.runs) parts.push(run.model);
+      if (!parts.join(" ").toLowerCase().includes(filter)) continue;
+    }
+    rounds.push(round);
+  }
+  if (spendingRunSort === "newest") rounds.sort((a, b) => b.at - a.at);
+  if (spendingRunSort === "oldest") rounds.sort((a, b) => a.at - b.at);
+  if (spendingRunSort === "largest") rounds.sort((a, b) => b.share - a.share);
+  return rounds;
+}
+
+// One round: its address (click to go to the answer), the question, its
+// estimated cost and share of the chat. A chat is one person's, so who ran
+// it isn't shown. Clicking the row shows its runs
+// and their stages.
+function roundRow(round) {
+  const wrap = el("div", "spend-run");
+  const row = el("div", "spend-service spend-cost-row spend-run-row");
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  const label = el("div", "name");
+  if (round.address) label.append(buildAddressLink(round.address), " ");
+  const question = round.prompt || "(question not found)";
+  const shortQuestion = question.length > 90 ? `${question.slice(0, 90)}…` : question;
+  const questionEl = el("span", "question", shortQuestion);
+  questionEl.title = question;
+  label.append(questionEl);
+  const runs = round.runs.length === 1 ? "1 run" : `${round.runs.length} runs`;
+  const calls = round.calls === 1 ? "1 call" : `${round.calls} calls`;
+  label.append(el("span", "detail", `${formatWhen(round.at)} · ${runs} · ${calls}`));
+  const amount = el("div", "amount", round.costKnown ? formatDollars(round.cost) : "—");
+  amount.append(el("span", "detail", `${Math.round(round.share * 100)}%`));
+  row.append(label, amount);
+
+  const detailEl = el("div", "spend-run-stages");
+  for (const run of round.runs) {
+    if (round.runs.length > 1) {
+      detailEl.append(el("div", "spend-run-title", `${run.model || "default model"} · ${formatWhen(run.at)} · ${formatDollars(run.cost)}`));
+    }
+    for (const stage of run.stages) detailEl.append(stageRow(stage));
+  }
+  if (round.runs.length === 1) {
+    detailEl.prepend(el("div", "spend-run-title", round.runs[0].model || "default model"));
+  }
+  const isOpen = openSpendingRuns.has(round.key);
+  detailEl.hidden = !isOpen;
+  row.setAttribute("aria-expanded", String(isOpen));
+  function toggle() {
+    detailEl.hidden = !detailEl.hidden;
+    row.setAttribute("aria-expanded", String(!detailEl.hidden));
+    if (detailEl.hidden) openSpendingRuns.delete(round.key);
+    else openSpendingRuns.add(round.key);
+  }
+  row.addEventListener("click", toggle);
+  row.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    toggle();
+  });
+  wrap.append(row, detailEl);
+  return wrap;
+}
+
+function csvCell(value) {
+  const text = value == null ? "" : String(value);
+  if (!/[",\n]/.test(text)) return text;
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+// The chat's runs as a CSV file, one row per run and stage.
+function downloadSpendingCsv() {
+  const lines = ["address,question,user,model,finished,estimated_run_cost_usd,stage,estimated_stage_cost_usd,calls,tokens_sent,cached_tokens,tokens_generated,share_of_run,share_of_chat"];
+  for (const run of spendingRuns) {
+    for (const stage of run.stages) {
+      const cells = [
+        run.address, run.prompt, run.user, run.model || "", new Date(run.at * 1000).toISOString(),
+        run.cost == null ? "" : run.cost.toFixed(4), stage.name, stage.cost == null ? "" : stage.cost.toFixed(4), stage.calls, stage.input_tokens, stage.cached_tokens, stage.output_tokens,
+        stage.share.toFixed(4), run.share.toFixed(4),
+      ];
+      const escaped = [];
+      for (const cell of cells) escaped.push(csvCell(cell));
+      lines.push(escaped.join(","));
+    }
+  }
+  const blob = new Blob([lines.join("\n") + "\n"], { type: "text/csv" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `chat-spending${currentChatNumber() ? `-${currentChatNumber()}` : ""}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function currentChatNumber() {
+  for (const run of spendingRuns) {
+    if (run.address) return run.address.split(".")[0];
+  }
+  return "";
+}
+
+function spendingTotalsTiles(stages, runs) {
+  let calls = 0;
+  let input = 0;
+  let cached = 0;
+  let output = 0;
+  for (const stage of stages) {
+    calls += stage.calls;
+    input += stage.input_tokens;
+    cached += stage.cached_tokens;
+    output += stage.output_tokens;
+  }
+  const rounds = spendingRounds();
+  let total = 0;
+  let unpriced = 0;
+  for (const run of runs) {
+    if (run.cost == null) unpriced += 1;
+    else total += run.cost;
+  }
+  const average = rounds.length ? total / rounds.length : 0;
+  const tiles = el("div", "spend-tiles spend-chat-tiles");
+  const roundCount = rounds.length === 1 ? "1 question" : `${rounds.length} questions`;
+  let totalNote = "estimate from token counts";
+  if (unpriced) totalNote = `${unpriced} run${unpriced === 1 ? "" : "s"} with an unknown model price left out`;
+  tiles.append(
+    spendingTile("This chat's estimated cost", formatDollars(total), totalNote),
+    spendingTile("Per question in this chat", formatDollars(average), `average over ${roundCount}`),
+    spendingTile("Runs", runs.length.toLocaleString(), null),
+    spendingTile("Model calls", calls.toLocaleString(), null),
+    spendingTile("Tokens sent", input.toLocaleString(), cached ? `${cached.toLocaleString()} from cache` : null),
+    spendingTile("Tokens generated", output.toLocaleString(), null),
+  );
+  return tiles;
+}
+
+function renderSpendingRunList(listEl) {
+  const rounds = sortedSpendingRounds();
+  listEl.replaceChildren();
+  if (!rounds.length) {
+    listEl.append(el("p", "note", "No questions match."));
+    return;
+  }
+  for (const round of rounds) listEl.append(roundRow(round));
+}
+
+// Says the tab covers only the open chat, by name, and points to the
+// account-wide page for everything else.
+function buildChatSpendingScope() {
+  const banner = el("div", "spend-scope");
+  banner.append(faIcon("comments"));
+  const text = el("div", "spend-scope-text");
+  const title = el("strong", null, "This chat only");
+  const chatName = chatNameEl.textContent.trim();
+  if (chatName) title.append(`: ${chatName}`);
+  const note = el("span", null, "Every figure on this tab is the estimated cost of this one chat's runs. Other chats aren't counted. ");
+  const accountLink = el("button", "spend-scope-link", "See account spending");
+  accountLink.type = "button";
+  accountLink.addEventListener("click", () => activateTab("spending"));
+  note.append(accountLink);
+  text.append(title, note);
+  banner.append(text);
+  return banner;
 }
 
 function renderSpendingStages(stages, runs) {
+  spendingRuns = runs;
   const stageCard = el("section", "spend-card");
   stageCard.append(
     el("h2", null, "This chat by stage"),
-    el("p", "note", "Share of this chat's cost, from token counts. The optional stages (preprocess, assay, review) are the extra cost over the main analysis."),
-  );
-  const runCard = el("section", "spend-card");
-  runCard.append(
-    el("h2", null, "This chat by run"),
-    el("p", "note", "Who ran each task, and its share of this chat's cost."),
+    el("p", "note", "What each stage of this chat's runs cost, estimated from token counts, and its share of the chat's cost. The optional stages (preprocess, assay, review) are the extra cost over the main analysis."),
   );
   if (!stages.length) {
     stageCard.append(el("p", "note", "No runs in this chat yet."));
-    spendingStagesEl.replaceChildren(stageCard);
+    spendingStagesEl.replaceChildren(buildChatSpendingScope(), stageCard);
     return;
   }
   for (const stage of stages) stageCard.append(stageRow(stage));
-  for (const run of runs) runCard.append(runRow(run));
-  spendingStagesEl.replaceChildren(stageCard, runCard);
+
+  const runCard = el("section", "spend-card");
+  const head = el("div", "spend-run-head");
+  head.append(el("h2", null, "This chat's cost per question"));
+  const exportBtn = el("button", "refresh", "Export CSV");
+  exportBtn.type = "button";
+  exportBtn.prepend(faIcon("download"), " ");
+  exportBtn.addEventListener("click", downloadSpendingCsv);
+  head.append(exportBtn);
+  runCard.append(
+    head,
+    el("p", "note", "Each question and everything it took to answer it, at list prices (Opus $5, Sonnet $3, Haiku $1 per million input tokens; output 5×, cache reads 0.1×). An estimate: biomni's own tool calls and cache writes aren't counted. Click the address to go to the answer, or the row for its runs and stages."),
+  );
+
+  const controls = el("div", "spend-run-controls");
+  const filter = document.createElement("input");
+  filter.type = "search";
+  filter.placeholder = "Filter by address, question or model";
+  filter.value = spendingRunFilter;
+  const sort = document.createElement("select");
+  const sortChoices = [["newest", "Newest first"], ["oldest", "Oldest first"], ["largest", "Most expensive"]];
+  for (const [value, text] of sortChoices) {
+    const option = el("option", null, text);
+    option.value = value;
+    sort.append(option);
+  }
+  sort.value = spendingRunSort;
+  controls.append(filter, sort);
+  const listEl = el("div", "spend-run-list");
+  filter.addEventListener("input", () => {
+    spendingRunFilter = filter.value;
+    renderSpendingRunList(listEl);
+  });
+  sort.addEventListener("change", () => {
+    spendingRunSort = sort.value;
+    renderSpendingRunList(listEl);
+  });
+  runCard.append(controls, listEl);
+  renderSpendingRunList(listEl);
+
+  spendingStagesEl.replaceChildren(buildChatSpendingScope(), spendingTotalsTiles(stages, runs), stageCard, runCard);
 }
 
 async function refreshSpendingStages() {
@@ -5235,8 +8985,26 @@ settingsCleanupBtn.addEventListener("click", () => {
   }, "Closing biomnikhil to clean up. Answer the questions in the window that opens.");
 });
 
+const settingsMigrateFilesBtn = document.getElementById("settings-migrate-files");
+settingsMigrateFilesBtn.addEventListener("click", async () => {
+  settingsMigrateFilesBtn.disabled = true;
+  settingsMessageEl.textContent = "";
+  try {
+    const res = await fetch("/api/maintenance/migrate-files", { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    let message = `User Files updated: ${data.folders} chat folder(s) added, ${data.addresses} file(s) linked to their answer.`;
+    if (data.missing) message += ` ${data.missing} file(s) had no answer to link to.`;
+    settingsMessageEl.textContent = message;
+    refreshFiles();
+  } catch (err) {
+    settingsMessageEl.textContent = `Couldn't update User Files: ${err.message || err}`;
+  }
+  settingsMigrateFilesBtn.disabled = false;
+});
+
 // ---- leads ----
-// Candidate findings the lab may want to follow up. An answer's "Save as lead"
+// Candidate findings the lab may want to follow up. An answer's "Save finding"
 // button or the New lead form adds one; each shows how far its answer was
 // checked (the review and the planted-truth assay), and the lab moves it
 // through new, testing, validated or failed. Kept on the server, across chats.
@@ -5248,26 +9016,29 @@ const LEAD_STATUSES = [
 ];
 
 const LEAD_REVIEW_BADGES = {
-  holds: { text: "Review: holds", tone: "ok" },
-  caveats: { text: "Review: holds with caveats", tone: "warn" },
-  does_not_hold: { text: "Review: does not hold", tone: "bad" },
-  revised: { text: "Redone after review, not re-reviewed", tone: "warn" },
-  unclear: { text: "Review: no clear verdict", tone: "warn" },
-  unreviewed: { text: "Review didn't finish", tone: "warn" },
-  none: { text: "Not reviewed", tone: "muted" },
+  holds: { text: "Review: holds", tone: "ok", icon: "circle-check" },
+  caveats: { text: "Review: holds with caveats", tone: "warn", icon: "circle-exclamation" },
+  does_not_hold: { text: "Review: does not hold", tone: "bad", icon: "circle-xmark" },
+  revised: { text: "Redone after review, not re-reviewed", tone: "warn", icon: "rotate" },
+  unclear: { text: "Review: no clear verdict", tone: "warn", icon: "circle-question" },
+  unreviewed: { text: "Review didn't finish", tone: "warn", icon: "circle-pause" },
+  none: { text: "Not reviewed", tone: "muted", icon: "circle" },
 };
 
 const LEAD_ASSAY_BADGES = {
-  ran: { text: "Assay ran", tone: "ok" },
-  not_applicable: { text: "Assay: not applicable", tone: "muted" },
-  couldnt_reproduce: { text: "Assay couldn't reproduce it", tone: "bad" },
-  unclear: { text: "Assay: no clear status", tone: "warn" },
-  untested: { text: "Assay didn't finish", tone: "warn" },
-  none: { text: "No assay", tone: "muted" },
+  ran: { text: "Assay ran", tone: "ok", icon: "vial-circle-check" },
+  not_applicable: { text: "Assay: not applicable", tone: "muted", icon: "vial" },
+  couldnt_reproduce: { text: "Assay couldn't reproduce it", tone: "bad", icon: "vial" },
+  unclear: { text: "Assay: no clear status", tone: "warn", icon: "vial" },
+  untested: { text: "Assay didn't finish", tone: "warn", icon: "vial" },
+  none: { text: "No assay", tone: "muted", icon: "vial" },
 };
+
 
 let leads = [];
 let leadsFilter = "all";
+let leadsSearch = ""; // lower case
+let leadsSort = "updated";
 const leadsFiltersEl = document.getElementById("leads-filters");
 const leadsListEl = document.getElementById("leads-list");
 const leadsEmptyEl = document.getElementById("leads-empty");
@@ -5275,11 +9046,31 @@ const leadsBadgeEl = document.getElementById("leads-badge");
 const leadsNewForm = document.getElementById("leads-new");
 const leadsNewTitle = document.getElementById("leads-new-title");
 const leadsNewError = document.getElementById("leads-new-error");
+const leadsSearchInput = document.getElementById("leads-search");
+const leadsSortSelect = document.getElementById("leads-sort");
 
-function countLeads(status) {
+leadsSearchInput.addEventListener("input", () => {
+  leadsSearch = leadsSearchInput.value.trim().toLowerCase();
+  renderLeads();
+});
+
+leadsSortSelect.addEventListener("change", () => {
+  leadsSort = leadsSortSelect.value;
+  renderLeads();
+});
+
+// Whether a lead shows under a filter: "archived" shows only archived leads,
+// every other filter only the ones still on the board.
+function leadInFilter(lead, filter) {
+  if (filter === "archived") return Boolean(lead.archived);
+  if (lead.archived) return false;
+  return filter === "all" || lead.status === filter;
+}
+
+function countLeads(filter) {
   let count = 0;
   for (const lead of leads) {
-    if (status === "all" || lead.status === status) count += 1;
+    if (leadInFilter(lead, filter)) count += 1;
   }
   return count;
 }
@@ -5297,9 +9088,10 @@ function updateLeadsBadge() {
 }
 
 async function refreshLeads() {
+  refreshFlaggedAnswers();
   try {
     const res = await fetch("/api/leads");
-    if (!res.ok) throw new Error("couldn't load leads");
+    if (!res.ok) throw new Error("couldn't load findings");
     leads = (await res.json()).leads;
   } catch {
     return; // keep what's shown; opening the board tries again
@@ -5309,11 +9101,11 @@ async function refreshLeads() {
 
 function renderLeadFilters() {
   leadsFiltersEl.replaceChildren();
-  const options = [{ value: "all", label: "All" }, ...LEAD_STATUSES];
+  const options = [{ value: "all", label: "All" }, ...LEAD_STATUSES, { value: "archived", label: "Archived" }];
   for (const option of options) {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "leads-filter";
+    button.className = `leads-filter status-${option.value}`;
     const isCurrent = leadsFilter === option.value;
     button.classList.toggle("active", isCurrent);
     button.setAttribute("aria-pressed", String(isCurrent));
@@ -5329,24 +9121,78 @@ function renderLeadFilters() {
   }
 }
 
+function leadMatchesSearch(lead) {
+  if (!leadsSearch) return true;
+  const searched = [
+    lead.title,
+    lead.notes,
+    lead.next_experiment,
+    lead.evidence,
+    lead.chat_title || "",
+    lead.address || "",
+  ];
+  const text = searched.join("\n").toLowerCase();
+  return text.includes(leadsSearch);
+}
+
+// The heading a lead is grouped under when the board is ordered by chat.
+function leadChatHeading(lead) {
+  if (lead.chat_title) return lead.chat_title;
+  if (lead.chat_id) return "A deleted chat";
+  return "Added by hand";
+}
+
+function sortLeads(list) {
+  if (leadsSort === "newest") {
+    list.sort((a, b) => b.created - a.created);
+  } else if (leadsSort === "oldest") {
+    list.sort((a, b) => a.created - b.created);
+  } else if (leadsSort === "chat") {
+    list.sort((a, b) => {
+      const byChat = leadChatHeading(a).localeCompare(leadChatHeading(b));
+      if (byChat !== 0) return byChat;
+      return b.updated - a.updated;
+    });
+  } else {
+    list.sort((a, b) => b.updated - a.updated);
+  }
+}
+
 function renderLeads() {
   updateLeadsBadge();
   renderLeadFilters();
   const shown = [];
   for (const lead of leads) {
-    if (leadsFilter === "all" || lead.status === leadsFilter) shown.push(lead);
+    if (leadInFilter(lead, leadsFilter) && leadMatchesSearch(lead)) shown.push(lead);
   }
+  sortLeads(shown);
   leadsListEl.replaceChildren();
+  leadsListEl.classList.toggle("by-chat", leadsSort === "chat"); // the heading names the chat
+  let lastHeading = null;
   for (const lead of shown) {
+    if (leadsSort === "chat") {
+      const heading = leadChatHeading(lead);
+      if (heading !== lastHeading) {
+        const headingEl = document.createElement("li");
+        headingEl.className = "leads-group-head";
+        headingEl.textContent = heading;
+        leadsListEl.append(headingEl);
+        lastHeading = heading;
+      }
+    }
     leadsListEl.append(buildLeadCard(lead));
   }
   leadsEmptyEl.hidden = shown.length > 0;
   if (leads.length === 0) {
     leadsEmptyEl.textContent =
-      "No leads yet. When an answer looks worth following up, click Save as lead under it, " +
-      "or add one yourself with New lead.";
+      "No findings yet. When an answer looks worth following up, click Save finding under it, " +
+      "or add one yourself with New finding.";
+  } else if (shown.length === 0 && leadsSearch) {
+    leadsEmptyEl.textContent = "No findings match the search.";
+  } else if (shown.length === 0 && leadsFilter === "archived") {
+    leadsEmptyEl.textContent = "Nothing archived. Archive a finding to take it off the board without deleting it.";
   } else if (shown.length === 0) {
-    leadsEmptyEl.textContent = "No leads with this status.";
+    leadsEmptyEl.textContent = "No findings with this status.";
   }
 }
 
@@ -5354,7 +9200,7 @@ function leadBadge(badges, state) {
   const badge = badges[state] || badges.none;
   const element = document.createElement("span");
   element.className = `lead-badge tone-${badge.tone}`;
-  element.textContent = badge.text;
+  element.append(faIcon(badge.icon), badge.text);
   return element;
 }
 
@@ -5391,6 +9237,112 @@ async function saveLead(lead, card, changes) {
   }
 }
 
+// Roles saved as trace lines rather than chat messages.
+const TRACE_ROLES = ["trace", "run_start", "run_end"];
+
+// Opens the chat an address is in and brings its message into view, briefly
+// marked. "14.7" goes to the round's answer. A step that's only in the trace
+// opens the trace at it and leaves the tab as it is. False if nothing is there.
+// ---- going back after following an address ----
+// Following an address leaves the page it was clicked on (User Files, a
+// finding, another chat). A button in the bottom left goes back there.
+const addressBackBtn = document.getElementById("address-back");
+let addressBackPlace = null; // {chatId, tab, scrollY, traceOpen}
+
+function placeLabel(place) {
+  if (place.tab in APP_LEVEL_TITLES) return APP_LEVEL_TITLES[place.tab];
+  const tabButton = document.querySelector(`.tabs button[data-tab="${place.tab}"]`);
+  const tabName = tabButton ? tabButton.firstChild.textContent.trim() : "the task";
+  if (place.chatId === currentChatId) return tabName;
+  return `the previous chat's ${tabName}`;
+}
+
+function showAddressBack(place) {
+  addressBackPlace = place;
+  addressBackBtn.querySelector(".address-back-label").textContent = `Back to ${placeLabel(place)}`;
+  addressBackBtn.hidden = false;
+}
+
+function hideAddressBack() {
+  addressBackPlace = null;
+  addressBackBtn.hidden = true;
+}
+
+async function goBackFromAddress() {
+  const place = addressBackPlace;
+  hideAddressBack();
+  if (!place) return;
+  if (place.chatId && place.chatId !== currentChatId) {
+    await selectChat(place.chatId, { stayOnTab: true });
+  }
+  activateTab(place.tab);
+  traceEl.classList.toggle("open", place.traceOpen);
+  // After two frames, once the page has laid out again.
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  window.scrollTo(0, place.scrollY);
+}
+
+addressBackBtn.querySelector(".address-back-go").addEventListener("click", goBackFromAddress);
+addressBackBtn.querySelector(".address-back-close").addEventListener("click", hideAddressBack);
+
+async function openAddress(address) {
+  const startPlace = {
+    chatId: currentChatId,
+    tab: currentTabName,
+    scrollY: window.scrollY,
+    traceOpen: traceEl.classList.contains("open"),
+  };
+  const opened = await jumpToAddress(address);
+  if (opened) showAddressBack(startPlace);
+  return opened;
+}
+
+async function jumpToAddress(address) {
+  const res = await fetch(`/api/address/${encodeURIComponent(address)}`);
+  if (!res.ok) return false;
+  const found = await res.json();
+  const isTraceStep = found.message !== null && TRACE_ROLES.includes(found.message.role);
+  if (currentChatId !== found.chat.id) {
+    await selectChat(found.chat.id, { stayOnTab: isTraceStep });
+  } else if (!isTraceStep) {
+    document.querySelector('.tabs button[data-tab="task"]').click();
+  }
+  if (!found.message) return true;
+  if (isTraceStep) {
+    // After two frames, so the trace's own jump to the round on screen
+    // (which opening it sets off) has happened and this one wins.
+    traceEl.classList.add("open");
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const line = stepsEl.querySelector(`[data-address="${found.message.address}"]`);
+    if (line) {
+      line.scrollIntoView({ block: "center" });
+      flashAddressTarget(line);
+    }
+    return true;
+  }
+  const target = messagesEl.querySelector(`[data-address="${found.message.address}"]`);
+  if (target) {
+    keepChatScrolled(() => target.scrollIntoView({ block: "center" }));
+    flashAddressTarget(target);
+  }
+  return true;
+}
+
+// Outlines what an address opened, once. The class comes off when the
+// outline fades, or switching tabs away and back would play it again.
+function flashAddressTarget(element) {
+  element.classList.remove("address-target");
+  void element.offsetWidth; // restarts the animation on a second visit
+  element.classList.add("address-target");
+  const clear = (event) => {
+    // Only the outline's own animation, not one inside the message.
+    if (event.animationName !== "address-target" && event.animationName !== "trace-address-target") return;
+    element.classList.remove("address-target");
+    element.removeEventListener("animationend", clear);
+  };
+  element.addEventListener("animationend", clear);
+}
+
 async function openLeadChat(lead, card) {
   const res = await fetch(`/api/chats/${lead.chat_id}`);
   if (!res.ok) {
@@ -5400,13 +9352,14 @@ async function openLeadChat(lead, card) {
   await selectChat(lead.chat_id);
 }
 
-function buildLeadField(lead, card, field, label) {
+function buildLeadField(lead, card, field, label, icon) {
   const wrapper = document.createElement("div");
   wrapper.className = "lead-field";
+  wrapper.hidden = !lead[field];
   const id = `lead-${lead.id}-${field}`;
   const labelEl = document.createElement("label");
   labelEl.htmlFor = id;
-  labelEl.textContent = label;
+  labelEl.append(faIcon(icon), label);
   const textarea = document.createElement("textarea");
   textarea.id = id;
   textarea.value = lead[field];
@@ -5415,40 +9368,60 @@ function buildLeadField(lead, card, field, label) {
   return wrapper;
 }
 
+// The evidence, rendered and cut to a few lines, with Show all when there's more.
 function buildLeadEvidence(lead) {
-  const details = document.createElement("details");
-  details.className = "lead-evidence";
-  const summary = document.createElement("summary");
-  summary.textContent = "Evidence from the answer";
+  const box = document.createElement("div");
+  box.className = "lead-evidence";
   const body = document.createElement("div");
-  body.className = "lead-evidence-body";
-  details.append(summary, body);
-  // Rendered when first opened, so a long board doesn't render every answer up front.
-  details.addEventListener("toggle", () => {
-    if (!details.open || body.childElementCount > 0 || body.textContent) return;
-    const rendered = renderMarkdown(lead.evidence, []);
-    if (rendered) {
-      body.append(rendered);
-    } else {
-      body.textContent = lead.evidence;
+  body.className = "lead-evidence-body clamped";
+  const rendered = renderMarkdown(lead.evidence, []);
+  if (rendered) {
+    body.append(rendered);
+  } else {
+    body.textContent = lead.evidence;
+  }
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "lead-link";
+  toggle.textContent = "Show all";
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.addEventListener("click", () => {
+    const opening = body.classList.contains("clamped");
+    body.classList.toggle("clamped", !opening);
+    toggle.textContent = opening ? "Show less" : "Show all";
+    toggle.setAttribute("aria-expanded", String(opening));
+  });
+  box.append(body, toggle);
+  // Once it's laid out: no toggle when it all fits.
+  requestAnimationFrame(() => {
+    if (body.scrollHeight <= body.clientHeight + 2) {
+      body.classList.remove("clamped");
+      toggle.remove();
     }
   });
-  return details;
+  return box;
 }
 
 function buildLeadCard(lead) {
   const card = document.createElement("li");
-  card.className = "lead";
+  card.className = `lead status-${lead.status}`;
+  card.classList.toggle("archived", Boolean(lead.archived));
 
   const head = document.createElement("div");
   head.className = "lead-head";
-  const title = document.createElement("input");
-  title.type = "text";
+  // A one-line text box that wraps, so a long title shows in full.
+  const title = document.createElement("textarea");
   title.className = "lead-title";
+  title.rows = 1;
   title.maxLength = 200;
   title.value = lead.title;
-  title.title = lead.title; // the full text, when the box cuts it off
-  title.setAttribute("aria-label", "Lead title");
+  title.setAttribute("aria-label", "Finding title");
+  title.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault(); // a title is one line; Enter saves it
+      title.blur();
+    }
+  });
   title.addEventListener("change", async () => {
     const newTitle = title.value.trim();
     if (!newTitle) {
@@ -5457,7 +9430,6 @@ function buildLeadCard(lead) {
     }
     await saveLead(lead, card, { title: newTitle });
     title.value = lead.title;
-    title.title = lead.title;
   });
   const status = document.createElement("select");
   status.className = `lead-status status-${lead.status}`;
@@ -5477,35 +9449,21 @@ function buildLeadCard(lead) {
       status.value = lead.status;
     }
   });
-  head.append(title, status);
-
-  const meta = document.createElement("div");
-  meta.className = "lead-meta";
-  meta.append(leadBadge(LEAD_REVIEW_BADGES, lead.review), leadBadge(LEAD_ASSAY_BADGES, lead.assay));
-  const saved = document.createElement("span");
-  saved.textContent = `Saved ${new Date(lead.created * 1000).toLocaleDateString()}`;
-  meta.append(saved);
-  if (lead.chat_id) {
-    const openChat = document.createElement("button");
-    openChat.type = "button";
-    openChat.className = "lead-link";
-    openChat.textContent = "Open the chat";
-    openChat.addEventListener("click", () => openLeadChat(lead, card));
-    meta.append(openChat);
-  }
   const note = document.createElement("span");
   note.className = "lead-note";
   note.setAttribute("role", "status");
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "lead-delete";
-  remove.textContent = "Delete lead";
+  remove.title = "Delete finding";
+  remove.setAttribute("aria-label", "Delete finding");
+  remove.replaceChildren(faIcon("trash-can"));
   remove.addEventListener("click", async () => {
-    const confirmed = await confirmModal(`Delete "${lead.title}"?`, { title: "Delete lead?" });
+    const confirmed = await confirmModal(`Delete "${lead.title}"?`, { title: "Delete finding?" });
     if (!confirmed) return;
     const res = await fetch(`/api/leads/${lead.id}`, { method: "DELETE" });
     if (!res.ok && res.status !== 404) {
-      showLeadNote(card, "Couldn't delete this lead.", true);
+      showLeadNote(card, "Couldn't delete this finding.", true);
       return;
     }
     const remaining = [];
@@ -5515,27 +9473,255 @@ function buildLeadCard(lead) {
     leads = remaining;
     renderLeads();
   });
-  meta.append(note, remove);
-  card.append(head, meta);
+  // Archiving keeps the status, so Restore puts it back where it was.
+  const archive = document.createElement("button");
+  archive.type = "button";
+  archive.className = "lead-archive";
+  const archiveLabel = lead.archived ? "Restore to the board" : "Archive";
+  archive.title = archiveLabel;
+  archive.setAttribute("aria-label", archiveLabel);
+  archive.replaceChildren(faIcon(lead.archived ? "box-open" : "box-archive"));
+  archive.addEventListener("click", async () => {
+    if (await saveLead(lead, card, { archived: !lead.archived })) renderLeads();
+  });
+  head.append(title, status, archive, remove);
+  card.append(head, buildLeadSource(lead, card, note));
+
+  // "Not reviewed" and "No assay" say nothing worth the space.
+  const checks = document.createElement("div");
+  checks.className = "lead-checks";
+  if (lead.review && lead.review !== "none") checks.append(leadBadge(LEAD_REVIEW_BADGES, lead.review));
+  if (lead.assay && lead.assay !== "none") checks.append(leadBadge(LEAD_ASSAY_BADGES, lead.assay));
+  if (checks.childElementCount > 0) card.append(checks);
 
   if (lead.evidence) card.append(buildLeadEvidence(lead));
 
   const fields = document.createElement("div");
   fields.className = "lead-fields";
-  fields.append(
-    buildLeadField(lead, card, "next_experiment", "Next experiment"),
-    buildLeadField(lead, card, "notes", "Notes"),
+  const nextField = buildLeadField(lead, card, "next_experiment", "Next experiment", "flask");
+  const notesField = buildLeadField(lead, card, "notes", "Notes", "note-sticky");
+  fields.append(nextField, notesField);
+
+  // A link for each empty field, which opens it.
+  const addLinks = document.createElement("div");
+  addLinks.className = "lead-add-fields";
+  addLinks.append(
+    buildLeadAddFieldLink(nextField, addLinks, "Add next experiment"),
+    buildLeadAddFieldLink(notesField, addLinks, "Add notes"),
   );
-  card.append(fields);
+  updateLeadFieldsLayout(fields, addLinks);
+  card.append(fields, addLinks);
   return card;
+}
+
+// Where a finding came from and when: "From 2.69.9 in <chat> · saved 3d ago".
+function buildLeadSource(lead, card, note) {
+  const line = document.createElement("div");
+  line.className = "lead-source";
+  if (lead.address) {
+    const openAnswer = document.createElement("button");
+    openAnswer.type = "button";
+    openAnswer.className = "lead-link";
+    openAnswer.textContent = lead.address;
+    openAnswer.title = "Open the answer this was saved from";
+    openAnswer.addEventListener("click", async () => {
+      if (!(await openAddress(lead.address))) {
+        showLeadNote(card, "The answer this came from was deleted.", true);
+      }
+    });
+    line.append("From", openAnswer);
+  } else if (lead.chat_id) {
+    const openChat = document.createElement("button");
+    openChat.type = "button";
+    openChat.className = "lead-link";
+    openChat.textContent = "its chat";
+    openChat.addEventListener("click", () => openLeadChat(lead, card));
+    line.append("From", openChat);
+  } else {
+    line.append("Added by hand");
+  }
+  if (lead.chat_title) {
+    const chat = document.createElement("span");
+    chat.className = "lead-source-chat";
+    chat.textContent = `in ${lead.chat_title}`;
+    chat.title = lead.chat_title;
+    line.append(chat);
+  }
+  const separator = document.createElement("span");
+  separator.className = "sep";
+  separator.textContent = "·";
+  const when = document.createElement("span");
+  when.textContent = `saved ${relativeTime(lead.created)}`;
+  when.title = new Date(lead.created * 1000).toLocaleString();
+  line.append(separator, when);
+  if (lead.archived) {
+    const archivedSeparator = document.createElement("span");
+    archivedSeparator.className = "sep";
+    archivedSeparator.textContent = "·";
+    const archivedWhen = document.createElement("span");
+    archivedWhen.textContent = `archived ${relativeTime(lead.archived)}`;
+    line.append(archivedSeparator, archivedWhen);
+  }
+  line.append(note);
+  return line;
+}
+
+function buildLeadAddFieldLink(field, addLinks, text) {
+  const link = document.createElement("button");
+  link.type = "button";
+  link.className = "lead-link";
+  link.append(faIcon("plus"), ` ${text}`);
+  link.hidden = !field.hidden;
+  link.addEventListener("click", () => {
+    field.hidden = false;
+    link.hidden = true;
+    updateLeadFieldsLayout(field.parentElement, addLinks);
+    field.querySelector("textarea").focus();
+  });
+  return link;
+}
+
+function updateLeadFieldsLayout(fields, addLinks) {
+  let anyFieldShown = false;
+  for (const field of fields.children) {
+    if (!field.hidden) anyFieldShown = true;
+  }
+  fields.hidden = !anyFieldShown;
+  let anyLinkShown = false;
+  for (const link of addLinks.children) {
+    if (!link.hidden) anyLinkShown = true;
+  }
+  addLinks.hidden = !anyLinkShown;
+}
+
+// ---- flagged answers: the ones the check after each answer marked ----
+
+const flaggedEl = document.getElementById("flagged-answers");
+const flaggedCountEl = document.getElementById("flagged-count");
+const flaggedListEl = document.getElementById("flagged-list");
+const flaggedMoreBtn = document.getElementById("flagged-more");
+const FLAGGED_SHOWN_AT_FIRST = 3;
+let flaggedShowAll = false;
+
+flaggedMoreBtn.addEventListener("click", () => {
+  flaggedShowAll = !flaggedShowAll;
+  showFlaggedAnswers();
+});
+
+// Shows the first few flagged answers, or all of them.
+function showFlaggedAnswers() {
+  const items = flaggedListEl.children;
+  for (let index = 0; index < items.length; index += 1) {
+    items[index].hidden = !flaggedShowAll && index >= FLAGGED_SHOWN_AT_FIRST;
+  }
+  flaggedMoreBtn.hidden = items.length <= FLAGGED_SHOWN_AT_FIRST;
+  if (flaggedShowAll) {
+    flaggedMoreBtn.textContent = "Show fewer";
+  } else {
+    flaggedMoreBtn.textContent = `Show all ${items.length}`;
+  }
+}
+
+async function refreshFlaggedAnswers() {
+  let answers;
+  try {
+    const res = await fetch("/api/leads/flagged");
+    if (!res.ok) throw new Error("couldn't load flagged answers");
+    answers = (await res.json()).answers;
+  } catch {
+    return; // keep what's shown
+  }
+  flaggedEl.hidden = answers.length === 0;
+  flaggedCountEl.textContent = String(answers.length);
+  flaggedListEl.replaceChildren();
+  for (const answer of answers) {
+    flaggedListEl.append(buildFlaggedAnswer(answer));
+  }
+  showFlaggedAnswers();
+}
+
+function buildFlaggedAnswer(answer) {
+  const item = document.createElement("li");
+  item.className = `flagged-answer flag-${answer.verdict}`;
+
+  const head = document.createElement("div");
+  head.className = "flagged-answer-head";
+  head.append(buildAnswerFlag({ verdict: answer.verdict, reason: "" }));
+  const where = document.createElement("span");
+  where.className = "flagged-answer-chat";
+  where.textContent = answer.chat_title;
+  head.append(where);
+
+  const actions = document.createElement("span");
+  actions.className = "flagged-answer-actions";
+  let findingsPanel = null;
+  if (answer.findings.length > 0) {
+    findingsPanel = buildFindingSuggestions(answer.findings, null, answer.address, answer.chat_id);
+    findingsPanel.hidden = true;
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "lead-link";
+    const count = answer.findings.length;
+    const label = count === 1 ? "1 finding to save" : `${count} findings to save`;
+    toggle.textContent = label;
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.addEventListener("click", () => {
+      findingsPanel.hidden = !findingsPanel.hidden;
+      toggle.setAttribute("aria-expanded", String(!findingsPanel.hidden));
+      toggle.textContent = findingsPanel.hidden ? label : "Hide findings";
+    });
+    actions.append(toggle);
+  }
+  if (answer.saved > 0) {
+    const saved = document.createElement("span");
+    saved.className = "flagged-answer-chat";
+    saved.textContent = `${answer.saved} saved`;
+    actions.append(saved);
+  }
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "lead-link";
+  open.textContent = `Open ${answer.address}`;
+  open.title = "Open the answer in its chat";
+  open.addEventListener("click", async () => {
+    if (!(await openAddress(answer.address))) {
+      open.textContent = "Deleted";
+      open.disabled = true;
+    }
+  });
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.className = "lead-delete";
+  dismiss.title = "Dismiss: take this answer off the list without saving anything";
+  dismiss.setAttribute("aria-label", "Dismiss");
+  dismiss.replaceChildren(faIcon("xmark"));
+  dismiss.addEventListener("click", async () => {
+    const res = await fetch("/api/leads/flagged/dismiss", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ address: answer.address }),
+    });
+    if (res.ok) refreshFlaggedAnswers();
+  });
+  actions.append(open, dismiss);
+  head.append(actions);
+  item.append(head);
+
+  if (answer.reason) {
+    const reason = document.createElement("p");
+    reason.textContent = answer.reason;
+    item.append(reason);
+  }
+  if (findingsPanel) item.append(findingsPanel);
+  return item;
 }
 
 // The button under an answer that saves it to the board. Saving the same
 // answer again changes nothing (the server returns the lead it already has).
-function buildSaveLeadButton(answerText) {
+function buildSaveLeadButton(answerText, address = null) {
   const button = document.createElement("button");
   button.className = "copy-btn save-lead-btn";
-  button.title = "Save this answer to the Leads board";
+  button.title = "Save this answer to Findings";
   button.replaceChildren(faIcon("flask"));
   button.addEventListener("click", async () => {
     if (button.classList.contains("saved")) return;
@@ -5544,9 +9730,9 @@ function buildSaveLeadButton(answerText) {
       const res = await fetch("/api/leads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ evidence: answerText, chat_id: currentChatId }),
+        body: JSON.stringify({ evidence: answerText, chat_id: currentChatId, address }),
       });
-      if (!res.ok) throw new Error("couldn't save the lead");
+      if (!res.ok) throw new Error("couldn't save the finding");
       button.classList.add("saved");
       refreshLeads();
     } catch {
@@ -5554,6 +9740,142 @@ function buildSaveLeadButton(answerText) {
     }
   });
   return button;
+}
+
+// The button under an answer that asks the model for the specific findings
+// in it, listed under the answer for the user to save one by one. Each saved
+// finding keeps the whole answer as its evidence, so it shows the same checks.
+function buildSuggestFindingsButton(answerText, address, actions) {
+  const button = document.createElement("button");
+  button.className = "copy-btn suggest-findings-btn";
+  button.title = "Pick out the findings in this answer to save. Uses tokens, and nothing is saved until you click Save.";
+  button.replaceChildren(faIcon("list-check"));
+  let panel = null;
+  button.addEventListener("click", async () => {
+    if (button.classList.contains("working")) return;
+    if (panel) {
+      panel.hidden = !panel.hidden;
+      return;
+    }
+    button.classList.remove("failed");
+    button.classList.add("working");
+    try {
+      const res = await fetch("/api/leads/suggest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answer: answerText }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Couldn't suggest findings");
+      panel = buildFindingSuggestions(body.suggestions, answerText, address);
+      actions.after(panel);
+    } catch (err) {
+      button.classList.add("failed");
+      button.title = err.message || "Couldn't suggest findings";
+    } finally {
+      button.classList.remove("working");
+    }
+  });
+  return button;
+}
+
+// What the automatic check after each answer thought of it (leads.check_answer
+// on the server): only promising and interesting answers get this line.
+const ANSWER_FLAG_LABELS = { promising: "Promising", interesting: "Worth a look" };
+
+function buildAnswerFlag(flag) {
+  const line = document.createElement("div");
+  line.className = `answer-flag flag-${flag.verdict}`;
+  const label = document.createElement("span");
+  label.className = "answer-flag-label";
+  label.append(faIcon(flag.verdict === "promising" ? "star" : "eye"), ` ${ANSWER_FLAG_LABELS[flag.verdict]}`);
+  line.append(label);
+  if (flag.reason) {
+    const reason = document.createElement("span");
+    reason.textContent = flag.reason;
+    line.append(reason);
+  }
+  return line;
+}
+
+// answerText is null on the Findings board, which doesn't load the answer;
+// the server reads its checks from the address instead.
+function buildFindingSuggestions(suggestions, answerText, address, chatId = currentChatId) {
+  const panel = document.createElement("div");
+  panel.className = "finding-suggestions";
+  if (suggestions.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "finding-suggestions-empty";
+    empty.textContent = "No specific findings to follow up in this answer.";
+    panel.append(empty);
+    return panel;
+  }
+  const list = document.createElement("ul");
+  for (const suggestion of suggestions) {
+    list.append(buildFindingSuggestion(suggestion, answerText, address, chatId));
+  }
+  panel.append(list);
+  return panel;
+}
+
+function buildFindingSuggestion(suggestion, answerText, address, chatId) {
+  const item = document.createElement("li");
+  item.className = "finding-suggestion";
+
+  const text = document.createElement("div");
+  text.className = "finding-suggestion-text";
+  const claim = document.createElement("strong");
+  claim.textContent = suggestion.claim;
+  text.append(claim);
+  if (suggestion.support) {
+    const support = document.createElement("p");
+    support.textContent = suggestion.support;
+    text.append(support);
+  }
+  if (suggestion.next_experiment) {
+    const next = document.createElement("p");
+    next.textContent = `Next: ${suggestion.next_experiment}`;
+    text.append(next);
+  }
+  if (suggestion.new_numbers.length) {
+    const warning = document.createElement("p");
+    warning.className = "finding-suggestion-warning";
+    warning.textContent = `Not in the answer: ${suggestion.new_numbers.join(", ")}. Check before saving.`;
+    text.append(warning);
+  }
+
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "copy-btn save-lead-btn";
+  save.title = "Save this finding to Findings";
+  save.replaceChildren(faIcon("flask"));
+  save.addEventListener("click", async () => {
+    if (save.classList.contains("saved")) return;
+    save.classList.remove("failed");
+    try {
+      const res = await fetch("/api/leads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        // The support is the evidence; the whole answer is a click away
+        // through the address.
+        body: JSON.stringify({
+          title: suggestion.claim,
+          evidence: suggestion.support || answerText,
+          chat_id: chatId,
+          address,
+          next_experiment: suggestion.next_experiment,
+        }),
+      });
+      if (!res.ok) throw new Error("couldn't save the finding");
+      save.classList.add("saved");
+      refreshLeads();
+    } catch {
+      save.classList.add("failed");
+    }
+  });
+
+  item.append(text, save);
+  return item;
 }
 
 document.getElementById("leads-add").addEventListener("click", () => {
@@ -5580,12 +9902,12 @@ leadsNewForm.addEventListener("submit", async (e) => {
       body: JSON.stringify({ title }),
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || "Couldn't add the lead");
+    if (!res.ok) throw new Error(body.error || "Couldn't add the finding");
     closeNewLeadForm();
     leadsFilter = "all";
     await refreshLeads();
   } catch (err) {
-    leadsNewError.textContent = err.message || "Couldn't add the lead";
+    leadsNewError.textContent = err.message || "Couldn't add the finding";
   }
 });
 
@@ -6217,6 +10539,62 @@ document.addEventListener("keydown", (e) => {
   toggleAppPanel("settings");
 });
 
+// Cmd+= and Cmd+- (Ctrl on Windows) zoom the page, Cmd+0 goes back to 100%.
+// The app window has no zoom keys of its own, so the page asks the window
+// (app/installer/window.py) to zoom. A browser zooms by itself: keys left alone.
+const ZOOM_KEY = "pageZoom";
+const ZOOM_LEVELS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+let pageZoom = 1;
+try {
+  pageZoom = Number(localStorage.getItem(ZOOM_KEY)) || 1;
+} catch {}
+
+function windowZoomApi() {
+  const api = window.pywebview?.api;
+  if (api && api.set_zoom) return api;
+  return null;
+}
+
+function setPageZoom(level) {
+  pageZoom = level;
+  try {
+    localStorage.setItem(ZOOM_KEY, String(level));
+  } catch {}
+  windowZoomApi()?.set_zoom(level);
+}
+
+function nextZoomLevel(direction) {
+  if (direction > 0) {
+    for (const level of ZOOM_LEVELS) {
+      if (level > pageZoom + 0.001) return level;
+    }
+  } else {
+    for (let index = ZOOM_LEVELS.length - 1; index >= 0; index--) {
+      if (ZOOM_LEVELS[index] < pageZoom - 0.001) return ZOOM_LEVELS[index];
+    }
+  }
+  return pageZoom;
+}
+
+document.addEventListener("keydown", (e) => {
+  const platformKey = isMac ? e.metaKey : e.ctrlKey;
+  if (!platformKey || e.altKey || !windowZoomApi()) return;
+  let level = null;
+  if (e.key === "=" || e.key === "+") level = nextZoomLevel(1);
+  if (e.key === "-" || e.key === "_") level = nextZoomLevel(-1);
+  if (e.key === "0") level = 1;
+  if (level === null) return;
+  e.preventDefault();
+  setPageZoom(level);
+});
+
+// The window forgets its zoom between launches; the page remembers it.
+function restorePageZoom() {
+  if (pageZoom !== 1) windowZoomApi()?.set_zoom(pageZoom);
+}
+if (windowZoomApi()) restorePageZoom();
+else window.addEventListener("pywebviewready", restorePageZoom);
+
 // In the macOS app window (pywebview), a key the page doesn't mark as
 // handled goes on to the system, which plays its "can't do that" sound.
 // Every Escape is ours to handle, so claim it once the page's own handlers
@@ -6224,3 +10602,5 @@ document.addEventListener("keydown", (e) => {
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") e.preventDefault();
 });
+
+renderBookmarks();

@@ -196,9 +196,11 @@ class Worker:
             def notice(text: str) -> None:
                 self.channel.send({"type": "note", "id": run_id, "text": text})
 
+            transcript = [] if job.get("keep_transcript") else None
             answer = biomni_runner._drive(
                 agent, job["prompt"], [], job.get("effort"), job.get("stage") or job["role"],
                 emit, notice, self.cancelled.is_set, biomni_runner._wait_on_user(self.ask_function(run_id)),
+                job.get("history"), transcript,
             )
         except BaseException as exc:  # noqa: BLE001 — every failure goes back to the app
             self.channel.send({
@@ -206,7 +208,10 @@ class Worker:
                 "error_type": type(exc).__name__, "message": str(exc), "usage": usage(),
             })
             return
-        self.channel.send({"type": "done", "id": run_id, "answer": answer, "usage": usage()})
+        self.channel.send({
+            "type": "done", "id": run_id, "answer": answer, "usage": usage(),
+            "transcript": transcript,
+        })
 
 
 def error_kind(exc: BaseException) -> str:

@@ -24,6 +24,9 @@ class Task:
     max_steps: int | None = None  # the run's step cap, when it has one
     question: str | None = None  # what the agent asked and is waiting on
     answer: str | None = None  # the user's reply, until the agent takes it
+    address: str | None = None  # where the chat saved the answer, like 14.7.12
+    flag: dict | None = None  # leads.check_answer's verdict on the answer
+    stages: list[dict] = field(default_factory=list)  # reports of the agents that checked it
 
     def snapshot(self) -> dict:
         return {
@@ -38,6 +41,10 @@ class Task:
             "cancelled": self.cancel_requested,
             "max_steps": self.max_steps,
             "question": self.question,
+            "address": self.address,
+            "chat_id": self.chat_id,
+            "flag": self.flag,
+            "stages": list(self.stages),
         }
 
 
@@ -84,11 +91,15 @@ class TaskRegistry:
             task = self._tasks.get(task_id)
             return task.snapshot() if task else None
 
-    def append_step(self, task_id: str, kind: str, text: str) -> None:
+    def append_step(self, task_id: str, kind: str, text: str, address: str | None = None) -> None:
+        """`address` is where the chat saved the step, for runs in a chat."""
         with self._lock:
             task = self._tasks.get(task_id)
             if task:
-                task.steps.append({"t": time.time(), "kind": kind, "text": text})
+                step = {"t": time.time(), "kind": kind, "text": text}
+                if address:
+                    step["address"] = address
+                task.steps.append(step)
 
     def mark_running(self, task_id: str) -> None:
         with self._lock:
@@ -102,13 +113,19 @@ class TaskRegistry:
             if task:
                 task.max_steps = max_steps
 
-    def finish(self, task_id: str, result: str, files: list[dict] | None = None) -> None:
+    def finish(
+        self, task_id: str, result: str, files: list[dict] | None = None, address: str | None = None,
+        flag: dict | None = None, stages: list[dict] | None = None,
+    ) -> None:
         with self._lock:
             task = self._tasks.get(task_id)
             if task:
                 task.status = "done"
                 task.result = result
                 task.files = files or []
+                task.address = address
+                task.flag = flag
+                task.stages = stages or []
 
     def request_cancel(self, task_id: str) -> bool:
         """Flag a queued/running task for cancellation; the worker checks the
@@ -126,25 +143,35 @@ class TaskRegistry:
             task = self._tasks.get(task_id)
             return bool(task and task.cancel_requested)
 
-    def ask(self, task_id: str, question: str) -> None:
-        """Puts a question to the user. The run then waits in wait_for_answer."""
+    def ask(self, task_id: str, question: str, address: str | None = None) -> None:
+        """Puts a question to the user. The run then waits in wait_for_answer.
+        `address` is where the chat saved the question."""
         with self._lock:
             task = self._tasks.get(task_id)
             if task:
                 task.question = question
                 task.answer = None
-                task.steps.append({"t": time.time(), "kind": "question", "text": question})
+                step = {"t": time.time(), "kind": "question", "text": question}
+                if address:
+                    step["address"] = address
+                task.steps.append(step)
 
-    def answer(self, task_id: str, text: str) -> bool:
+    def answer(self, task_id: str, text: str, save=None) -> bool:
         """The user's reply to the pending question. False when the run isn't
-        waiting on one, for example because it was answered in another tab."""
+        waiting on one, for example because it was answered in another tab.
+        `save`, if given, saves the reply to the chat and returns its address;
+        it's called only for a reply that's taken, so a refused one isn't saved."""
         with self._lock:
             task = self._tasks.get(task_id)
             if task is None or task.question is None or task.status != "running":
                 return False
             task.question = None
             task.answer = text
-            task.steps.append({"t": time.time(), "kind": "answer", "text": text})
+            step = {"t": time.time(), "kind": "answer", "text": text}
+            address = save() if save else None
+            if address:
+                step["address"] = address
+            task.steps.append(step)
             self._changed.notify_all()
             return True
 
@@ -164,13 +191,14 @@ class TaskRegistry:
                     return answer
                 self._changed.wait(timeout=1)
 
-    def fail(self, task_id: str, error: str, files: list[dict] | None = None) -> None:
+    def fail(self, task_id: str, error: str, files: list[dict] | None = None, address: str | None = None) -> None:
         with self._lock:
             task = self._tasks.get(task_id)
             if task:
                 task.status = "error"
                 task.error = error
                 task.files = files or []
+                task.address = address
 
 
 registry = TaskRegistry()

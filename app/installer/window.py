@@ -145,6 +145,31 @@ def close_previous_windows():
     CLOSE_REQUEST.unlink(missing_ok=True)
 
 
+class WindowApi:
+    """What the page can ask of its window, as window.pywebview.api. pywebview
+    calls these off the UI thread, so each hands its work to that thread."""
+
+    def __init__(self):
+        self._window = None  # set once the window exists
+
+    def set_zoom(self, level):
+        """Scales the whole page, as a browser's zoom does (Cmd/Ctrl + = - 0)."""
+        level = min(max(float(level), 0.5), 3.0)
+        if sys.platform == "darwin":
+            from PyObjCTools import AppHelper
+            from webview.platforms.cocoa import BrowserView
+            page_view = BrowserView.instances[self._window.uid].webview
+            AppHelper.callAfter(page_view.setPageZoom_, level)
+        elif WINDOWS:
+            from System import Func, Type
+            form = self._window.native
+
+            def apply():
+                form.webview.ZoomFactor = level
+
+            form.Invoke(Func[Type](apply))
+
+
 def main():
     close_previous_windows()
     OPEN_WINDOW.write_text(str(PORT))
@@ -161,8 +186,11 @@ def main():
         _mac_branding()
     # Downloads: the files the agent writes, offered from the chat.
     webview.settings["ALLOW_DOWNLOADS"] = True
+    window_api = WindowApi()
     window = webview.create_window("biomnikhil", html=page, width=1280, height=860,
-                                   min_size=(800, 560), background_color="#0d1526")
+                                   min_size=(800, 560), background_color="#0d1526",
+                                   js_api=window_api, text_select=True)
+    window_api._window = window
     def closed():
         # On a Mac, closing the last window doesn't end the app, so
         # webview.start() wouldn't return: stop the server and quit here.

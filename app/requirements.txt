@@ -30,6 +30,7 @@ pyopenms        # mass spec: validated peak detection/RT alignment/feature
 pymed           # PubMed search
 arxiv           # literature search
 markdown        # report generation in biomni.utils
+fpdf2           # the Findings board's PDF export (services/leads_pdf.py)
 nest_asyncio    # agent internals
 langchain-openai  # unused, but biomni.agent.a1 imports it at startup
 # pinned: the per-request Bedrock signing replaces private parts

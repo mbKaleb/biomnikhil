@@ -1,4 +1,4 @@
-"""app/uninstall.ps1, run for real on fake trees under temporary profile folders.
+"""app/scripts/uninstall.ps1, run for real on fake trees under temporary profile folders.
 Needs Windows, so it runs in the Windows CI job and skips elsewhere. The file
 checks at the end run everywhere."""
 import json
@@ -34,7 +34,8 @@ def _write(path, text="x"):
 def _make_install(root):
     _write(root / "app" / "installer" / "core.py")
     _write(root / "app" / "config.py")
-    shutil.copy(REPO / "app" / "uninstall.ps1", root / "app" / "uninstall.ps1")
+    (root / "app" / "scripts").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "app" / "scripts" / "uninstall.ps1", root / "app" / "scripts" / "uninstall.ps1")
     shutil.copy(REPO / "uninstall-windows.cmd", root / "uninstall-windows.cmd")
     _write(root / "runtime" / ".venv" / ".biomnikhil-ready")
     _write(root / "data" / ".env", f"PORT={_free_port()}\n")
@@ -69,7 +70,7 @@ def _environment(tmp_path):
 
 def _run(tmp_path, root, answers=""):
     assert tmp_path in root.parents  # never a real install
-    script = root / "app" / "uninstall.ps1"
+    script = root / "app" / "scripts" / "uninstall.ps1"
     command = [POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Mode", "uninstall"]
     return subprocess.run(command, env=_environment(tmp_path), input=answers, cwd=tmp_path,
                           capture_output=True, text=True, timeout=300)
@@ -154,8 +155,8 @@ def test_an_install_folder_that_is_a_junction_is_left_alone(tmp_path):
     subprocess.run(["cmd", "/c", "mklink", "/J", str(local / "biomnikhil"), str(elsewhere)],
                    check=True, capture_output=True)
     stray = tmp_path / "stray"
-    (stray / "app").mkdir(parents=True)
-    shutil.copy(REPO / "app" / "uninstall.ps1", stray / "app" / "uninstall.ps1")
+    (stray / "app" / "scripts").mkdir(parents=True)
+    shutil.copy(REPO / "app" / "scripts" / "uninstall.ps1", stray / "app" / "scripts" / "uninstall.ps1")
     result = _run(tmp_path, stray, "REMOVE\n")
     assert result.returncode == EXIT_FINISHED, result.stdout + result.stderr
     assert (elsewhere / "app" / "config.py").exists()
@@ -176,8 +177,8 @@ def test_refuses_the_profile_folder_as_an_install(tmp_path):
 @needs_windows
 def test_a_stray_copy_finds_nothing(tmp_path):
     stray = tmp_path / "stray"
-    (stray / "app").mkdir(parents=True)
-    shutil.copy(REPO / "app" / "uninstall.ps1", stray / "app" / "uninstall.ps1")
+    (stray / "app" / "scripts").mkdir(parents=True)
+    shutil.copy(REPO / "app" / "scripts" / "uninstall.ps1", stray / "app" / "scripts" / "uninstall.ps1")
     _write(stray / "data" / "important.txt")
     result = _run(tmp_path, stray, "REMOVE\n")
     assert result.returncode == EXIT_FINISHED, result.stdout + result.stderr
@@ -211,8 +212,8 @@ def test_a_checkout_keeps_a_lake_inside_tracked_data(tmp_path):
 def test_a_git_repository_that_is_not_biomnikhil_is_left_alone(tmp_path):
     other_project = tmp_path / "other project"
     _write(other_project / "data" / "results.csv")
-    (other_project / "app").mkdir()
-    shutil.copy(REPO / "app" / "uninstall.ps1", other_project / "app" / "uninstall.ps1")
+    (other_project / "app" / "scripts").mkdir(parents=True)
+    shutil.copy(REPO / "app" / "scripts" / "uninstall.ps1", other_project / "app" / "scripts" / "uninstall.ps1")
     subprocess.run(["git", "init", "-q", str(other_project)], check=True)
     result = _run(tmp_path, other_project, "REMOVE\n")
     assert result.returncode == EXIT_FINISHED, result.stdout + result.stderr
@@ -249,7 +250,7 @@ def test_a_checkout_keeps_its_source(tmp_path):
 
 
 def test_the_powershell_script_is_ascii():
-    (REPO / "app" / "uninstall.ps1").read_bytes().decode("ascii")
+    (REPO / "app" / "scripts" / "uninstall.ps1").read_bytes().decode("ascii")
 
 
 def test_the_launcher_has_windows_line_endings_in_the_repository_rule():
@@ -267,7 +268,7 @@ def test_a_locked_file_is_reported_and_the_uninstaller_stays(tmp_path, install):
     assert result.returncode == 1, result.stdout + result.stderr
     assert "NOT completely removed" in result.stdout
     assert "didn't create" not in result.stdout
-    assert (install / "app" / "uninstall.ps1").exists()
+    assert (install / "app" / "scripts" / "uninstall.ps1").exists()
 
 
 @needs_windows
@@ -294,15 +295,15 @@ def test_an_old_in_place_install_loses_what_old_releases_left(tmp_path):
 def _cleanup(tmp_path, answers=""):
     """--cleanup started from a folder that isn't an install, under fake profile folders."""
     tools = tmp_path / "tools"
-    (tools / "app").mkdir(parents=True, exist_ok=True)
-    shutil.copy(REPO / "app" / "uninstall.ps1", tools / "app" / "uninstall.ps1")
+    (tools / "app" / "scripts").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "app" / "scripts" / "uninstall.ps1", tools / "app" / "scripts" / "uninstall.ps1")
     return _run_script(tmp_path, tools, answers, ["-Mode", "cleanup"])
 
 
 def _run_script(tmp_path, root, answers, arguments):
     assert tmp_path in root.parents  # never a real install
     command = [POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-               str(root / "app" / "uninstall.ps1"), *arguments]
+               str(root / "app" / "scripts" / "uninstall.ps1"), *arguments]
     return subprocess.run(command, env=_environment(tmp_path), input=answers, cwd=tmp_path,
                           capture_output=True, text=True, timeout=300)
 
@@ -444,8 +445,8 @@ def test_cleanup_offers_downloaded_installers_only(tmp_path):
 def test_the_menu_starts_cleanup_or_cancels(tmp_path):
     stray = _make_install(tmp_path / "profile" / "Desktop" / "old")
     tools = tmp_path / "tools"
-    (tools / "app").mkdir(parents=True)
-    shutil.copy(REPO / "app" / "uninstall.ps1", tools / "app" / "uninstall.ps1")
+    (tools / "app" / "scripts").mkdir(parents=True)
+    shutil.copy(REPO / "app" / "scripts" / "uninstall.ps1", tools / "app" / "scripts" / "uninstall.ps1")
     cancelled = _run_script(tmp_path, tools, "", [])
     assert cancelled.returncode == EXIT_CANCELLED, cancelled.stdout + cancelled.stderr
     assert (stray / "app" / "config.py").exists()
@@ -456,13 +457,13 @@ def test_the_menu_starts_cleanup_or_cancels(tmp_path):
 
 def test_only_real_links_count_as_links():
     """OneDrive marks its folders as reparse points, so the attribute alone would skip them."""
-    script = (REPO / "app" / "uninstall.ps1").read_text()
+    script = (REPO / "app" / "scripts" / "uninstall.ps1").read_text()
     assert "$null -ne $item.LinkType" in script
     assert "$isLink = Test-ReparsePoint $Path" in script
 
 
 def test_the_relaunch_passes_the_mode_on():
-    script = (REPO / "app" / "uninstall.ps1").read_text()
+    script = (REPO / "app" / "scripts" / "uninstall.ps1").read_text()
     assert '$childArguments += @("-Mode", $Mode)' in script
     assert "& $engine @childArguments" in script
 

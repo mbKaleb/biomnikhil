@@ -105,6 +105,11 @@ class Config:
     # this off, so it runs agents directly.
     ISOLATED_RUNS: bool = os.getenv("BIOMNI_ISOLATED_RUNS", "").strip().lower() in ("1", "true", "yes")
 
+    # What the worker may reach on the network (see services/sandbox.py):
+    # "open" (anything) or "allowlist" (only app/allowed_hosts.txt, through
+    # the app's proxy). Needs ISOLATED_RUNS: agents run in the app otherwise.
+    NETWORK_POLICY: str = _env("BIOMNI_NETWORK", "open").strip().lower()
+
     # Cognito sign-in, whose credentials sign the Bedrock calls (see app/auth.py). These
     # are public identifiers, not secrets — a browser app would embed them.
     # One region for the Cognito pools and Bedrock (Mantle's Claude models are

@@ -129,6 +129,12 @@ def drop_agent() -> None:
 # under this, while a stuck model would otherwise loop forever.
 MAX_STEPS = 150
 
+# The longest saved transcript a run continues (see _history_for), in
+# characters: about 100k tokens, leaving the run room to grow. A chat past
+# it goes back to the shortened text history, and the run that follows
+# starts a new transcript from there.
+MAX_REPLAY_CHARS = 400_000
+
 
 def _get_agent():
     if Config.ISOLATED_RUNS:
@@ -219,6 +225,29 @@ _current_stage = {"name": "main"}
 OUTPUT_COST_WEIGHT = 5.0
 CACHED_COST_WEIGHT = 0.1
 
+# List price of a fresh input token, in dollars per million, by model family,
+# for the estimated cost of a run. Output and cache reads follow the weights
+# above. Estimates only: cache writes and biomni's own tool calls aren't
+# counted, and the bill comes from AWS.
+INPUT_PRICE_PER_MILLION = {"opus": 5.0, "sonnet": 3.0, "haiku": 1.0}
+
+
+def estimated_cost(model: str | None, stages: dict) -> float | None:
+    """A saved run's estimated cost in dollars, or None for a model whose
+    price isn't known."""
+    from .. import providers
+
+    parsed = providers._parse_version(model or providers.default_model())
+    if parsed is None:
+        return None
+    price = INPUT_PRICE_PER_MILLION.get(parsed[0])
+    if price is None:
+        return None
+    weight = 0.0
+    for counts in stages.values():
+        weight += _cost_weight(counts)
+    return weight * price / 1_000_000
+
 
 def _record_usage(usage: dict) -> None:
     """Adds one model call's token counts to the run and to its stage."""
@@ -287,6 +316,27 @@ def run_weight(run: dict) -> float:
     return total
 
 
+def chat_stage_breakdown(runs: list[dict]) -> list[dict]:
+    """The stages of several saved runs added together, as stage_breakdown
+    gives them, each with its estimated cost in dollars: the sum of that
+    stage's cost in each run, at each run's model price. None when a run's
+    model price isn't known."""
+    costs: dict[str, float | None] = {}
+    for run in runs:
+        for name, counts in run["stages"].items():
+            cost = estimated_cost(run["model"], {name: counts})
+            if name in costs and costs[name] is None:
+                continue
+            if cost is None:
+                costs[name] = None
+            else:
+                costs[name] = costs.get(name, 0.0) + cost
+    rows = stage_breakdown(sum_stages(runs))
+    for row in rows:
+        row["cost"] = costs.get(row["name"])
+    return rows
+
+
 def run_breakdown(runs: list[dict]) -> list[dict]:
     """Each run with its share (0 to 1) of the runs' relative cost."""
     total_weight = 0.0
@@ -297,9 +347,16 @@ def run_breakdown(runs: list[dict]) -> list[dict]:
         share = 0.0
         if total_weight > 0:
             share = run_weight(run) / total_weight
+        totals = sum_stages([run])
+        calls = 0
+        for counts in totals.values():
+            calls += counts["calls"]
         rows.append({
             "task_id": run["task_id"], "user": run["user"], "model": run["model"],
-            "at": run["at"], "share": share,
+            "at": run["at"], "share": share, "calls": calls,
+            "address": run.get("address"), "prompt": run.get("prompt"),
+            "stages": chat_stage_breakdown([run]),
+            "cost": estimated_cost(run["model"], run["stages"]),
         })
     return rows
 
@@ -459,9 +516,10 @@ def _post_notice(task_id: str, chat_id: str | None, text: str) -> None:
     """A line in the trace that isn't one of the agent's messages."""
     from . import chat_store
 
-    registry.append_step(task_id, "system", text)
+    address = None
     if chat_id:  # persist the trace so a page refresh keeps it
-        chat_store.add_message(chat_id, "trace", text)
+        address = chat_store.add_message(chat_id, "trace", text)
+    registry.append_step(task_id, "system", text, address)
 
 
 def _watch_model_call(finished: threading.Event, notice, cancelled) -> None:
@@ -1192,19 +1250,35 @@ def _wait_on_user(ask):
     return ask_user
 
 
+def answer_question(task_id: str, text: str) -> bool:
+    """Hands the user's reply to the run waiting on it, saving it to the chat
+    as it goes (so it gets its address at once). False if the run isn't
+    waiting on a question; the reply isn't saved then."""
+    from . import chat_store
+
+    snap = registry.get(task_id)
+    chat_id = snap["chat_id"] if snap else None
+
+    def save():
+        if chat_id:
+            return chat_store.add_message(chat_id, "answer", text)
+        return None
+
+    return registry.answer(task_id, text, save)
+
+
 def _ask_user_function(task_id: str, chat_id: str | None):
     """ask_user for a run inside the app: the question shows in the chat, the
     run waits, and the reply goes to the agent."""
     from . import chat_store
 
     def ask(question: str) -> str:
-        registry.ask(task_id, question)
+        address = None
         if chat_id:
-            chat_store.add_message(chat_id, "question", question)
-        answer = registry.wait_for_answer(task_id)
-        if chat_id:
-            chat_store.add_message(chat_id, "answer", answer)
-        return answer
+            address = chat_store.add_message(chat_id, "question", question)
+        registry.ask(task_id, question, address)
+        # answer_question saves the reply to the chat as it hands it over.
+        return registry.wait_for_answer(task_id)
 
     return _wait_on_user(ask)
 
@@ -1224,7 +1298,8 @@ def submit(
     are signed with. `attached` holds the paths of the files attached to
     this message. `features` says which workflow stages are on.
     `earlier_messages` is the chat so far, and `chat_model` the {model, effort}
-    this chat runs on."""
+    this chat runs on. The main agent continues its own message list from the
+    chat's last answer when it has one saved (see _history_for)."""
     # The id comes first because the input folder is named after it, and the
     # listing has to be in the task's prompt, so it's added once they exist.
     task = registry.create(prompt, chat_id=chat_id)
@@ -1239,9 +1314,10 @@ def submit(
     output_dir.mkdir(parents=True, exist_ok=True)
     features = workflow.selected_features(features)
     lab_context = workflow.read_lab_context() if features["context"] else ""
+    history, history_note = _history_for(chat_id, earlier_messages or [])
     prompt_with_hint = (
         prompt
-        + workflow.conversation_note(earlier_messages or [])
+        + history_note
         + workflow.lab_context_note(lab_context)
         + _leads_note()
         + hints.build_hints(prompt)
@@ -1254,11 +1330,39 @@ def submit(
 
     thread = threading.Thread(
         target=_run,
-        args=(task.id, prompt_with_hint, chat_id, user_prompt, output_dir, user, features, links, lab_context, chat_model),
+        args=(
+            task.id, prompt_with_hint, chat_id, user_prompt, output_dir, user,
+            features, links, lab_context, chat_model, history,
+        ),
         daemon=True,
     )
     thread.start()
     return task.id
+
+
+def _history_for(chat_id: str | None, earlier_messages: list[dict]) -> tuple[list[dict] | None, str]:
+    """The messages the main agent starts from, and the history note for its
+    prompt. A chat whose last answer saved the agent's message list continues
+    that list exactly, like a turn in one long conversation, so a fork carries
+    the agent's full context and not a summary of it; the note then adds only
+    what the list doesn't hold. Otherwise there's no list, and the note is the
+    shortened text history."""
+    from . import chat_store
+
+    text_history = workflow.conversation_note(earlier_messages)
+    if not chat_id:
+        return None, text_history
+    saved = chat_store.latest_transcript(chat_id)
+    if saved is None:
+        return None, text_history
+    message_id, transcript = saved
+    total_chars = 0
+    for message in transcript:
+        total_chars += len(message["content"])
+    if total_chars > MAX_REPLAY_CHARS:
+        logger.info("chat %s transcript too long to replay (%d chars)", chat_id, total_chars)
+        return None, text_history
+    return transcript, workflow.replay_note(earlier_messages, message_id)
 
 
 def _leads_note() -> str:
@@ -1276,7 +1380,34 @@ def _fmt_duration(seconds: float) -> str:
     return f"{s // 60}m {s % 60}s" if s >= 60 else f"{s}s"
 
 
-def _collect_output_files(output_dir, task_id: str) -> list[dict]:
+def _output_snapshot(output_dir) -> dict[str, tuple[int, int]]:
+    """Each file under a run's output folder, as path -> (mtime, size), so
+    the files an agent wrote can be told apart afterwards."""
+    snapshot = {}
+    if output_dir is None or not output_dir.exists():
+        return snapshot
+    for root, _dirs, names in os.walk(output_dir):
+        for name in names:
+            path = os.path.join(root, name)
+            try:
+                stat = os.stat(path)
+            except OSError:
+                continue
+            rel = Path(os.path.relpath(path, output_dir)).as_posix()
+            snapshot[rel] = (stat.st_mtime_ns, stat.st_size)
+    return snapshot
+
+
+def _record_authors(output_dir, before: dict, agent_key: str, authors: dict[str, str]) -> None:
+    """Credits agent_key with every file that's new or changed since
+    `before`. A file rewritten by a later agent is credited to that one."""
+    after = _output_snapshot(output_dir)
+    for rel, signature in after.items():
+        if before.get(rel) != signature:
+            authors[rel] = agent_key
+
+
+def _collect_output_files(output_dir, task_id: str, authors: dict[str, str] | None = None) -> list[dict]:
     """Manifest of everything a run wrote to its output folder — served
     back to the UI so results are viewable/downloadable, not just described
     in the answer text. task_id travels with each entry (not just the
@@ -1295,7 +1426,11 @@ def _collect_output_files(output_dir, task_id: str) -> list[dict]:
             # Always "/"-separated: the UI splits on "/" to build URLs and
             # folder labels, and os.path.relpath gives "\\" on Windows.
             rel = Path(os.path.relpath(path, output_dir)).as_posix()
-            files.append({"name": name, "path": rel, "size": size, "task_id": task_id})
+            entry = {"name": name, "path": rel, "size": size, "task_id": task_id}
+            # Which agent wrote it, from the snapshots taken around each agent.
+            if authors and rel in authors:
+                entry["agent"] = authors[rel]
+            files.append(entry)
     files.sort(key=lambda f: f["path"])
     return files
 
@@ -1311,6 +1446,7 @@ def _run(
     input_files: list[Path] | None = None,
     lab_context: str = "",
     chat_model: dict | None = None,
+    history: list[dict] | None = None,
 ) -> None:
     from . import chat_store
 
@@ -1322,14 +1458,17 @@ def _run(
     t0 = time.time()
 
     def mark(kind: str, text: str) -> None:
-        registry.append_step(task_id, kind, text)
+        address = None
         if chat_id:
-            chat_store.add_message(chat_id, kind, text)
+            address = chat_store.add_message(chat_id, kind, text)
+        registry.append_step(task_id, kind, text, address)
 
     mark("run_start", user_prompt or prompt)
     holds_slot = False
     texts: list[str] = []  # the run's agent messages, for the usage summary
     agent = None
+    # Output path -> the agent that wrote it: task, preprocess, assay, review or revision.
+    authors: dict[str, str] = {}
 
     def report_usage() -> None:
         """Adds the run's biomni usage to the trace, just before it ends."""
@@ -1340,9 +1479,11 @@ def _run(
             last_run_usage = {**_biomni_usage(texts, agent), "task_id": task_id, "at": time.time()}
             line = _usage_line(last_run_usage)
             logger.info("task %s %s", task_id, line)
-            registry.append_step(task_id, "system", line)
+            address = None
             if chat_id:
-                chat_store.add_message(chat_id, "trace", line)
+                address = chat_store.add_message(chat_id, "trace", line)
+            registry.append_step(task_id, "system", line, address)
+            if chat_id:
                 if last_run_usage["stages"]:
                     who = user.email if user else "unknown"
                     chat_store.add_run_usage(chat_id, task_id, who, run_model, last_run_usage["stages"])
@@ -1374,13 +1515,15 @@ def _run(
         registry.set_max_steps(task_id, MAX_STEPS * stage_count)
 
         def note(text: str) -> None:
-            registry.append_step(task_id, "system", text)
+            address = None
             if chat_id:
-                chat_store.add_message(chat_id, "trace", text)
+                address = chat_store.add_message(chat_id, "trace", text)
+            registry.append_step(task_id, "system", text, address)
 
         def run_stage(role: str, stage_prompt: str, usage_name: str | None = None) -> tuple[str, list[str]]:
             stage_agent = agent if role == "main" else _get_stage_agent(role, run_model)
             stage_texts: list[str] = []
+            before = _output_snapshot(output_dir)
             try:
                 answer = _drive_agent(
                     stage_agent, stage_prompt, task_id, chat_id, stage_texts, run_effort,
@@ -1389,9 +1532,13 @@ def _run(
                 return answer, stage_texts
             finally:
                 texts.extend(stage_texts)
+                _record_authors(output_dir, before, usage_name or role, authors)
 
         blocked_reason = None
-        preprocess_warning = None
+        assay_stage = None
+        # Each agent's report, for its tab on the answer: key, label, status
+        # (passed, flagged, blocked or failed), a one-line summary and the report.
+        stages: list[dict] = []
         if features["preprocess"] and not input_files:
             note("data preprocessing skipped: no files attached")
         elif features["preprocess"]:
@@ -1408,44 +1555,64 @@ def _run(
                     raise
                 logger.exception("task %s preprocessing failed", task_id)
                 reason = _friendly_error(exc)
-                preprocess_warning = f"Data preprocessing didn't finish, so this used your original files: {reason}"
+                stages.append(_stage(
+                    "preprocess", "failed",
+                    "Didn't finish, so this used your original files.", reason,
+                ))
                 note(f"data preprocessing failed, using the original files: {reason}")
             else:
                 blocked_reason = workflow.preprocess_blocked_reason(report)
-                if blocked_reason is None:
+                if blocked_reason is not None:
+                    stages.append(_stage("preprocess", "blocked", "Stopped the run.", report))
+                else:
                     prompt += workflow.preprocess_note(folder, report)
-                    if not workflow.preprocess_reported_ready(report):
-                        preprocess_warning = "The data preprocessing agent didn't report a clear status, so check its data report."
+                    if workflow.preprocess_reported_ready(report):
+                        stages.append(_stage("preprocess", "passed", "Data cleaned and ready.", report))
+                    else:
+                        stages.append(_stage(
+                            "preprocess", "flagged",
+                            "No clear status, so check its data report.", report,
+                        ))
                 note("data preprocessing agent finished")
 
         main_steps_start = len(registry.get(task_id)["steps"])
         main_steps_end = main_steps_start
+        # The main agent's messages once it finishes, saved with the answer.
+        main_transcript: list[dict] = []
         save_recipe = blocked_reason is None
         if blocked_reason is not None:
             answer = f"**Stopped by the data preprocessing agent.**\n\n{blocked_reason}"
         else:
             main_texts: list[str] = []
-            answer = _drive_agent(agent, prompt, task_id, chat_id, main_texts, run_effort)
+            before_main = _output_snapshot(output_dir)
+            try:
+                answer = _drive_agent(
+                    agent, prompt, task_id, chat_id, main_texts, run_effort,
+                    history=history, transcript=main_transcript,
+                )
+            finally:
+                _record_authors(output_dir, before_main, "task", authors)
             texts.extend(main_texts)
             main_steps_end = len(registry.get(task_id)["steps"])
-            if preprocess_warning:
-                answer = f"{answer}\n\n---\n\n**{preprocess_warning}**"
             if features["assay"] and not input_files:
                 note("planted-truth assay skipped: no files attached")
             elif features["assay"]:
                 # Before the review, so the reviewer can check the assay too.
-                answer = _assay_answer(
+                assay_stage = _assay_answer(
                     answer, user_prompt, main_texts, output_dir,
                     input_files, lab_context, note, run_stage, task_id,
                 )
+                stages.append(assay_stage)
             if features["review"] and registry.is_cancel_requested(task_id):
-                answer = f"{answer}\n\n---\n\n**Stopped before the adversarial review, so this answer is unreviewed.**"
+                stages.append(_stage("review", "failed", "Stopped before it ran, so this answer is unreviewed.", "", "unreviewed"))
                 save_recipe = False
             elif features["review"]:
-                answer, save_recipe = _review_answer(
+                answer, save_recipe, review_stage = _review_answer(
                     answer, prompt, user_prompt, main_texts, output_dir,
                     input_files, lab_context, note, run_stage, task_id,
+                    assay_stage,
                 )
+                stages.append(review_stage)
         changed_inputs = workflow.changed_files(input_fingerprints)
         if changed_inputs:
             names = []
@@ -1454,12 +1621,19 @@ def _run(
             listing = ", ".join(names)
             note(f"attached files changed during the run: {listing}")
             answer = f"{answer}\n\n---\n\n**Warning: these attached files changed during the run:** {listing}"
-        files = _collect_output_files(output_dir, task_id) if output_dir else []
+        files = _collect_output_files(output_dir, task_id, authors) if output_dir else []
+        flag = None
+        if features["findings"] and blocked_reason is None and not registry.is_cancel_requested(task_id):
+            flag = _check_answer(user_prompt or prompt, str(answer), lab_context, run_model, user, note)
         report_usage()
         mark("run_end", f"done in {_fmt_duration(time.time() - t0)}")
-        registry.finish(task_id, str(answer), files=files)
+        address = None
         if chat_id:
-            chat_store.add_message(chat_id, "assistant", str(answer), files=files)
+            address = chat_store.add_message(
+                chat_id, "assistant", str(answer), files=files, flag=flag, stages=stages,
+                transcript=main_transcript,
+            )
+        registry.finish(task_id, str(answer), files=files, address=address, flag=flag, stages=stages)
         snap = registry.get(task_id)
         if snap and save_recipe:
             # Only the main task's steps: a recipe shouldn't replay a review.
@@ -1476,18 +1650,39 @@ def _run(
         )
         message = _friendly_error(exc)
         verb = "stopped" if "stopped by user" in str(exc) else "failed"
-        files = _collect_output_files(output_dir, task_id) if output_dir else []
+        files = _collect_output_files(output_dir, task_id, authors) if output_dir else []
         report_usage()
         mark("run_end", f"{verb} after {_fmt_duration(time.time() - t0)}")
-        registry.fail(task_id, message, files=files)
+        address = None
         if chat_id:
-            chat_store.add_message(chat_id, "assistant", f"[error] {message}", files=files)
+            address = chat_store.add_message(chat_id, "assistant", f"[error] {message}", files=files)
+        registry.fail(task_id, message, files=files, address=address)
     finally:
         # Removes only the links; the uploads they point at stay.
         shutil.rmtree(Config.INPUT_PATH / task_id, ignore_errors=True)
         if holds_slot:
             auth.set_run_user(None)
             _run_lock.release()
+
+
+def _check_answer(question: str, answer: str, lab_context: str, model: str | None, user, note) -> dict | None:
+    """Flags the answer promising, interesting or routine for the lab
+    (leads.check_answer). A check that can't run or fails never stops a run;
+    the answer just has no flag."""
+    credentials = getattr(user, "credentials", None)
+    if credentials is None:
+        return None
+    from ..providers import default_model
+
+    note("checking whether this answer is worth following up")
+    try:
+        flag = leads.check_answer(question, answer, lab_context, model or default_model(), credentials)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("checking the answer failed")
+        note(f"couldn't check the answer: {_friendly_error(exc)}")
+        return None
+    note(f"answer check: {flag['verdict']}. {flag['reason']}")
+    return flag
 
 
 def _is_stop(exc: Exception) -> bool:
@@ -1497,18 +1692,21 @@ def _is_stop(exc: Exception) -> bool:
 def _drive_agent(
     agent, prompt: str, task_id: str, chat_id: str | None, texts: list[str],
     effort: str | None, stage: str = "main",
+    history: list[dict] | None = None, transcript: list[dict] | None = None,
 ) -> str:
     """One agent's run, from an emptied namespace; returns its answer and adds
-    its messages to `texts`. `stage` is the name its token usage is counted under."""
+    its messages to `texts`. `stage` is the name its token usage is counted under.
+    `history` and `transcript` are as in _drive."""
     if isinstance(agent, worker_client.RemoteAgent):
-        return agent.drive(prompt, task_id, chat_id, texts, effort, stage)
+        return agent.drive(prompt, task_id, chat_id, texts, effort, stage, history, transcript)
 
     from . import chat_store
 
     def emit(text: str) -> None:
-        registry.append_step(task_id, "agent", text)
+        address = None
         if chat_id:  # persist the trace so a page refresh keeps it
-            chat_store.add_message(chat_id, "trace", text)
+            address = chat_store.add_message(chat_id, "trace", text)
+        registry.append_step(task_id, "agent", text, address)
 
     def notice(text: str) -> None:
         _post_notice(task_id, chat_id, text)
@@ -1518,16 +1716,21 @@ def _drive_agent(
 
     return _drive(
         agent, prompt, texts, effort, stage, emit, notice, cancelled,
-        _ask_user_function(task_id, chat_id),
+        _ask_user_function(task_id, chat_id), history, transcript,
     )
 
 
-def _drive(agent, prompt: str, texts: list[str], effort, stage: str, emit, notice, cancelled, ask_user) -> str:
+def _drive(
+    agent, prompt: str, texts: list[str], effort, stage: str, emit, notice, cancelled, ask_user,
+    history: list[dict] | None = None, transcript: list[dict] | None = None,
+) -> str:
     """Runs an agent. `emit(text)` gets each of its messages, `notice(text)` a
     line for the trace that isn't one (a model call that is slow, or came back
     empty), `cancelled()` says whether to stop, and `ask_user` is what its code
     calls to ask the user; this is the part that runs wherever the agent lives,
-    the app or the worker."""
+    the app or the worker. `history` is a saved message list the agent picks
+    up from (see chat_store.latest_transcript), and `transcript`, when given,
+    is filled with the agent's whole message list once it finishes."""
     global _run_effort
     from biomni.tool import support_tools
 
@@ -1547,7 +1750,7 @@ def _drive(agent, prompt: str, texts: list[str], effort, stage: str, emit, notic
         last = ""
         repeats = 0
         steps = 0
-        for step in agent.go_stream(prompt):
+        for step in _go_stream(agent, prompt, history):
             if cancelled():
                 raise RuntimeError("stopped by user")
             text = str(step.get("output", "")).strip()
@@ -1567,6 +1770,8 @@ def _drive(agent, prompt: str, texts: list[str], effort, stage: str, emit, notic
                 raise RuntimeError(
                     f"agent exceeded {MAX_STEPS} steps — aborting the run"
                 )
+        if transcript is not None:
+            transcript[:] = _saved_messages(agent)
         return _extract_answer(last)
 
     out = agent.go(prompt)
@@ -1579,12 +1784,69 @@ def _drive(agent, prompt: str, texts: list[str], effort, stage: str, emit, notic
     return answer
 
 
+def _go_stream(agent, prompt: str, history: list[dict] | None):
+    """agent.go_stream(prompt), with the run starting from `history` and then
+    the prompt, not the prompt alone. biomni builds the run's first state
+    inside go_stream, so the history goes in on its way into the graph."""
+    if not history:
+        yield from agent.go_stream(prompt)
+        return
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    earlier = []
+    for message in history:
+        if message["role"] == "user":
+            earlier.append(HumanMessage(content=message["content"]))
+        else:
+            earlier.append(AIMessage(content=message["content"]))
+    stream = agent.app.stream
+
+    def stream_from_history(inputs, *args, **kwargs):
+        inputs = {**inputs, "messages": earlier + list(inputs["messages"])}
+        return stream(inputs, *args, **kwargs)
+
+    agent.app.stream = stream_from_history
+    try:
+        yield from agent.go_stream(prompt)
+    finally:
+        del agent.app.stream  # back to the graph's own method
+
+
+def _saved_messages(agent) -> list[dict]:
+    """The agent's messages from the run it just finished, oldest first, as
+    chat_store keeps them. biomni's are plain text, its code results included
+    (as assistant messages starting <observation>, which
+    _observations_as_user_turns turns into user turns on the way out)."""
+    state = getattr(agent, "_conversation_state", None) or {}
+    saved = []
+    for message in state.get("messages") or []:
+        if message.type == "human":
+            role = "user"
+        elif message.type == "ai":
+            role = "assistant"
+        else:
+            continue
+        saved.append({"role": role, "content": _text_of(message.content)})
+    return saved
+
+
+STAGE_LABELS = {"preprocess": "Clean data", "assay": "Test", "review": "Review"}
+
+
+def _stage(key: str, status: str, summary: str, report: str, state: str | None = None) -> dict:
+    """`state` is the finer outcome leads.review_state and assay_state report."""
+    return {
+        "key": key, "label": STAGE_LABELS[key], "status": status,
+        "state": state or status, "summary": summary, "report": report,
+    }
+
+
 def _assay_answer(
     answer, user_prompt, main_texts, output_dir,
     input_files, lab_context, note, run_stage, task_id,
-) -> str:
-    """Runs the planted-truth assay on the main run's analysis and adds what it
-    found to the answer. Whatever goes wrong here, the answer is kept."""
+) -> dict:
+    """Runs the planted-truth assay on the main run's analysis and returns its
+    stage for the answer's Test tab. Whatever goes wrong here, the answer is kept."""
     folder = output_dir / workflow.ASSAY_FOLDER
     note("planted-truth assay agent started")
     try:
@@ -1601,61 +1863,65 @@ def _assay_answer(
     except Exception as exc:  # noqa: BLE001
         if _is_stop(exc):
             note("planted-truth assay stopped")
-            return f"{answer}\n\n---\n\n**The planted-truth assay was stopped, so this analysis is untested.**"
+            return _stage("assay", "failed", "Stopped, so this analysis is untested.", "", "untested")
         logger.exception("task %s assay failed", task_id)
         message = _friendly_error(exc)
         note(f"planted-truth assay failed: {message}")
-        return f"{answer}\n\n---\n\n**The planted-truth assay failed, so this analysis is untested:** {message}"
+        return _stage("assay", "failed", "Failed, so this analysis is untested.", message, "untested")
     note("planted-truth assay agent finished")
 
     status = workflow.assay_status(report)
     if status == "RAN":
-        heading = "Planted-truth assay"
-    elif status == "NOT APPLICABLE":
-        heading = "The planted-truth assay doesn't apply to this analysis"
-    elif status == "COULDN'T REPRODUCE":
-        heading = "The planted-truth assay couldn't reproduce this analysis, so it tested nothing"
-    else:
-        heading = "The planted-truth assay gave no clear status, so don't count it as a test"
-    return f"{answer}\n\n---\n\n**{heading}**\n\n{report}"
+        return _stage("assay", "passed", "Planted-truth assay ran.", report, "ran")
+    if status == "NOT APPLICABLE":
+        return _stage("assay", "passed", "Doesn't apply to this analysis.", report, "not_applicable")
+    if status == "COULDN'T REPRODUCE":
+        return _stage("assay", "flagged", "Couldn't reproduce the analysis, so it tested nothing.", report, "couldnt_reproduce")
+    return _stage("assay", "flagged", "No clear status, so don't count it as a test.", report, "unclear")
 
 
 def _review_answer(
     answer, task_prompt, user_prompt, main_texts, output_dir,
-    input_files, lab_context, note, run_stage, task_id,
-) -> tuple[str, bool]:
+    input_files, lab_context, note, run_stage, task_id, assay_stage=None,
+) -> tuple[str, bool, dict]:
     """Runs the review, and one revision if the answer doesn't hold. Whatever
-    goes wrong here, the main task's answer is kept. Returns the answer and
-    whether the review passed the main run, so its code can become a recipe."""
+    goes wrong here, the main task's answer is kept. Returns the answer,
+    whether the review passed the main run (so its code can become a recipe)
+    and the stage for the answer's Review tab. The reviewer also gets the
+    assay's report, so it can check the test too."""
     folder = output_dir / workflow.REVIEW_FOLDER
     note("adversarial review agent started")
     try:
         folder.mkdir(parents=True, exist_ok=True)
         code_file = folder / "analysis-code.txt"
         code_file.write_text(workflow.analysis_code(main_texts), encoding="utf-8")
+        checked = str(answer)
+        if assay_stage is not None:
+            checked += f"\n\n---\n\n**Planted-truth assay: {assay_stage['summary']}**\n\n{assay_stage['report']}"
         review, _review_texts = run_stage(
             "review",
             workflow.review_prompt(
-                user_prompt, str(answer), code_file, output_dir,
+                user_prompt, checked, code_file, output_dir,
                 input_files, folder, lab_context,
             ) + hints.build_hints(user_prompt),
         )
     except Exception as exc:  # noqa: BLE001
         if _is_stop(exc):
             note("adversarial review stopped")
-            return f"{answer}\n\n---\n\n**Adversarial review was stopped, so this answer is unreviewed.**", False
+            return answer, False, _stage("review", "failed", "Stopped, so this answer is unreviewed.", "", "unreviewed")
         logger.exception("task %s review failed", task_id)
         message = _friendly_error(exc)
         note(f"adversarial review failed: {message}")
-        return f"{answer}\n\n---\n\n**Adversarial review failed, so this answer is unreviewed:** {message}", False
+        return answer, False, _stage("review", "failed", "Failed, so this answer is unreviewed.", message, "unreviewed")
     note("adversarial review agent finished")
 
-    review_section = f"**Adversarial review**\n\n{review}"
     verdict = workflow.review_verdict(review)
     if verdict is None:
-        return f"{answer}\n\n---\n\n**The review gave no clear verdict, so don't count it as a pass.**\n\n{review_section}", False
+        return answer, False, _stage("review", "flagged", "No clear verdict, so don't count it as a pass.", review, "unclear")
     if verdict != "DOES NOT HOLD":
-        return f"{answer}\n\n---\n\n{review_section}", True
+        if verdict == "HOLDS WITH CAVEATS":
+            return answer, True, _stage("review", "passed", "Holds up, with caveats.", review, "caveats")
+        return answer, True, _stage("review", "passed", "The answer holds up.", review, "holds")
 
     note("revising the answer after the review")
     registry.set_max_steps(task_id, registry.get(task_id)["max_steps"] + MAX_STEPS)
@@ -1671,12 +1937,15 @@ def _review_answer(
         if not _is_stop(exc):
             logger.exception("task %s revision failed", task_id)
         note("revision didn't finish")
-        return f"{answer}\n\n---\n\n**This answer did not hold up in review, and the revision didn't finish.**\n\n{review_section}", False
-    revised_answer = (
-        f"{revised}\n\n---\n\n**Revised after review. The revision itself wasn't re-reviewed.**"
-        f"\n\n{review_section}\n\n---\n\n**Original answer**\n\n{answer}"
+        return answer, False, _stage(
+            "review", "flagged", "Didn't hold up, and the revision didn't finish.", review, "does_not_hold",
+        )
+    # The Review tab keeps the first draft, so the change can be compared.
+    report = f"{review}\n\n---\n\n**Original answer**\n\n{answer}"
+    return revised, False, _stage(
+        "review", "flagged", "Didn't hold up, so the answer was revised. The revision wasn't re-reviewed.",
+        report, "revised",
     )
-    return revised_answer, False
 
 
 def _extract_answer(last_output: str) -> str:

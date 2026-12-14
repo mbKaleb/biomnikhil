@@ -1,6 +1,6 @@
 #!/bin/bash
 # Double-click to set up and start biomnikhil. macOS opens Terminal for this
-# file; it hands app/run-mac.sh off to run on its own (setsid, so it isn't tied
+# file; it hands app/scripts/run-mac.sh off to run on its own (setsid, so it isn't tied
 # to this window) and closes the window. Setup and the app show their own
 # windows. BIOMNIKHIL_NO_DIALOGS=1 keeps everything in this window instead.
 # It first copies app/ to the folder you choose (~/Library/biomnikhil unless you
@@ -251,9 +251,9 @@ if [ ! -d .git ] && [ ! -f runtime/.venv/.biomnikhil-ready ] && [ "$SOURCE" != "
   fi
 fi
 if [ -n "${BIOMNIKHIL_NO_DIALOGS:-}" ] || [ ! -x /usr/bin/perl ]; then
-  exec bash app/run-mac.sh
+  exec bash app/scripts/run-mac.sh
 fi
 mkdir -p data
-/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' bash app/run-mac.sh </dev/null >>data/app.log 2>&1 &
+/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' bash app/scripts/run-mac.sh </dev/null >>data/app.log 2>&1 &
 close_this_window
 exit 0

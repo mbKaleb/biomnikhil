@@ -51,7 +51,7 @@ def _helper_environment() -> dict:
 def _start_helper_windows(action: str) -> None:
     subprocess.Popen(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-         "-File", str(REPO_ROOT / "app" / "maintenance.ps1"), "-Action", action],
+         "-File", str(REPO_ROOT / "app" / "scripts" / "maintenance.ps1"), "-Action", action],
         cwd=tempfile.gettempdir(), env=_helper_environment(),
         creationflags=subprocess.CREATE_NEW_CONSOLE,
     )
@@ -61,13 +61,13 @@ def _start_helper_mac(action: str) -> None:
     if action == "cleanup":
         # Cleanup asks about each item, so it needs a Terminal window.
         subprocess.run(
-            ["/usr/bin/open", "-a", "Terminal", str(REPO_ROOT / "app" / "cleanup-mac.command")],
+            ["/usr/bin/open", "-a", "Terminal", str(REPO_ROOT / "app" / "scripts" / "cleanup-mac.command")],
             check=True, capture_output=True, timeout=30,
         )
         return
     # Setup shows its own window. Its own session, to outlive this server.
     subprocess.Popen(
-        ["/bin/bash", str(REPO_ROOT / "app" / "maintenance-mac.sh"), action],
+        ["/bin/bash", str(REPO_ROOT / "app" / "scripts" / "maintenance-mac.sh"), action],
         cwd=tempfile.gettempdir(), env=_helper_environment(), start_new_session=True,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )

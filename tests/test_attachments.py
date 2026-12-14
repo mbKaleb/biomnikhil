@@ -3,7 +3,7 @@ from earlier runs or chats through the namespace, recipes or input folders."""
 from pathlib import Path
 
 from app.config import Config
-from app.services import biomni_runner, hints
+from app.services import biomni_runner, chat_store, hints, workflow
 from app.services.tasks import registry
 
 
@@ -98,3 +98,44 @@ def test_recipe_has_no_files_from_its_run():
     # What follows the placeholder keeps the run's own path separators.
     expected_output = Path("<OUTPUT_DIR>") / "plots" / "a.png"
     assert f'c = "{expected_output}"' in recipe
+
+
+def _send(monkeypatch, client, token, files, chat_id=None):
+    monkeypatch.setattr(biomni_runner, "submit", lambda prompt, **kwargs: "task")
+    body = {"prompt": "go", "files": files}
+    if chat_id:
+        body["chat_id"] = chat_id
+    return client.post("/api/chat", json=body, headers=token).get_json()
+
+
+def test_the_chat_records_files_attached_and_detached_between_messages(monkeypatch, client, token, signed_in):
+    _upload("first.csv")
+    _upload("second.csv")
+    sent = _send(monkeypatch, client, token, ["first.csv"])
+    assert sent["attachment_change"] == {"attached": ["first.csv"], "detached": []}
+    chat_id = sent["chat_id"]
+
+    same = _send(monkeypatch, client, token, ["first.csv"], chat_id)
+    assert same["attachment_change"] is None
+
+    swapped = _send(monkeypatch, client, token, ["second.csv"], chat_id)
+    assert swapped["attachment_change"] == {"attached": ["second.csv"], "detached": ["first.csv"]}
+
+    roles = []
+    for message in chat_store.get_chat(chat_id)["messages"]:
+        roles.append(message["role"])
+    assert roles == ["user", "attachments", "user", "user", "attachments"]
+
+
+def test_a_chat_without_files_records_no_change(monkeypatch, client, token, signed_in):
+    sent = _send(monkeypatch, client, token, [])
+    assert sent["attachment_change"] is None
+
+
+def test_the_agent_sees_attachment_changes_in_the_history():
+    chat = chat_store.create_chat("history")
+    chat_store.add_message(chat["id"], "user", "plot it")
+    chat_store.record_attachment_change(chat["id"], ["data.csv"])
+    note = workflow.conversation_note(chat_store.get_chat(chat["id"])["messages"])
+    assert "User: plot it" in note
+    assert "Files (with the message above): attached data.csv" in note

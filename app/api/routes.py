@@ -60,11 +60,13 @@ def chat():
 
     # Optional list of previously uploaded filenames to attach to the task.
     attached = []
+    attached_names = []
     for name in body.get("files") or []:
         safe = secure_filename(str(name))
         path = Config.UPLOAD_PATH / safe
         if safe and path.is_file():
             attached.append(str(path))
+            attached_names.append(safe)
     display_prompt = prompt
 
     # Attach the run to a chat: use the given one, or start a new chat titled
@@ -89,14 +91,16 @@ def chat():
     if chat_id is None:
         title = display_prompt[:60] + ("…" if len(display_prompt) > 60 else "")
         chat_id = chat_store.create_chat(title)["id"]
-    chat_store.add_message(chat_id, "user", display_prompt)
+    address = chat_store.add_message(chat_id, "user", display_prompt)
+    # "Attached x" / "Detached y" in the chat, when the files differ from the last message's.
+    attachment_change = chat_store.record_attachment_change(chat_id, attached_names)
 
     task_id = biomni_runner.submit(
         prompt, chat_id=chat_id, user=auth.current_user(), attached=attached,
         features=body.get("features"), earlier_messages=earlier_messages,
         chat_model=chat_model,
     )
-    return jsonify(task_id=task_id, chat_id=chat_id), 202
+    return jsonify(task_id=task_id, chat_id=chat_id, address=address, attachment_change=attachment_change), 202
 
 
 @bp.get("/lab-context")
@@ -206,6 +210,18 @@ def update_settings():
         return jsonify(error="beta_updates must be true or false"), 400
     settings.set_beta_updates(beta_updates)
     return jsonify(beta_updates=settings.beta_updates())
+
+
+@bp.post("/maintenance/migrate-files")
+def migrate_files():
+    """Brings User Files from an older version up to date: chat folders and
+    answer addresses (app/scripts/maintenance/migrate_file_addresses.py).
+    Only touches the library's records, so the app stays open."""
+    from ..scripts.maintenance import migrate_file_addresses
+
+    folders = migrate_file_addresses.build_chat_folders()
+    updated, missing = migrate_file_addresses.migrate()
+    return jsonify(folders=folders, addresses=updated, missing=missing)
 
 
 @bp.post("/maintenance/<action>")
@@ -397,12 +413,12 @@ def spending_route():
 
 @bp.get("/spending/stages")
 def spending_stages():
-    """Token use of one chat's runs, split by stage (main, preprocess, assay,
-    review, revision) and by run with who ran each, for the chat's Spending
+    """Token use and estimated cost of one chat's runs, split by stage (main,
+    preprocess, assay, review, revision) and by run, for the chat's Spending
     tab. Saved per run, so it survives restarts and other users' runs."""
     chat_id = request.args.get("chat", "")
     runs = chat_store.chat_run_usage(chat_id) if chat_id else []
-    stages = biomni_runner.stage_breakdown(biomni_runner.sum_stages(runs))
+    stages = biomni_runner.chat_stage_breakdown(runs)
     return jsonify(stages=stages, runs=biomni_runner.run_breakdown(runs))
 
 
@@ -443,6 +459,15 @@ def create_chat():
     return jsonify(chat=chat_store.create_chat(title)), 201
 
 
+@bp.get("/address/<address>")
+def find_address(address: str):
+    """The chat and message an address like 14.7.12 points at."""
+    found = chat_store.find_address(address)
+    if found is None:
+        return jsonify(error="nothing at that address"), 404
+    return jsonify(found)
+
+
 @bp.get("/chats/<chat_id>")
 def get_chat(chat_id: str):
     chat = chat_store.get_chat(chat_id)
@@ -459,9 +484,26 @@ def get_chat_citations(chat_id: str):
     return jsonify(citations=citations.collect(chat["messages"]))
 
 
+@bp.post("/citations/titles")
+def get_citation_titles():
+    ids = (request.get_json(silent=True) or {}).get("ids") or []
+    if not isinstance(ids, list):
+        return jsonify(error="ids must be a list"), 400
+    clean_ids = []
+    for citation_id in ids:
+        if isinstance(citation_id, str):
+            clean_ids.append(citation_id)
+    return jsonify(titles=citations.titles(clean_ids))
+
+
 @bp.patch("/chats/<chat_id>")
 def rename_chat(chat_id: str):
     body = request.get_json(silent=True) or {}
+    if "pinned" in body:
+        if not chat_store.set_chat_pinned(chat_id, bool(body["pinned"])):
+            return jsonify(error="unknown chat"), 404
+        if "title" not in body:
+            return jsonify(ok=True)
     title = (body.get("title") or "").strip()
     if not title:
         return jsonify(error="title is required"), 400
@@ -517,9 +559,55 @@ def fork_chat(chat_id: str):
     return jsonify(chat=fork), 201
 
 
+@bp.post("/chats/<chat_id>/distill")
+def distill_chat(chat_id: str):
+    """A summary of the chat to start a new one from. Saves nothing."""
+    from ..providers import default_model
+
+    chat = chat_store.get_chat(chat_id)
+    if chat is None:
+        return jsonify(error="unknown chat"), 404
+    credentials = getattr(auth.current_user(), "credentials", None)
+    if credentials is None:
+        return jsonify(error="Sign in with your lab account to distil a chat."), 403
+    model = biomni_runner.get_model() or default_model()
+    try:
+        return jsonify(workflow.distill_chat(chat["messages"], model, credentials))
+    except workflow.CondenseFailed as exc:
+        return jsonify(error=str(exc)), 502
+    except Exception as exc:  # noqa: BLE001 — shown in the chat; nothing is changed
+        logging.getLogger("biomnikhil.page").exception("distilling chat failed")
+        return jsonify(error=biomni_runner._friendly_error(exc)), 502
+
+
+@bp.post("/chats/<chat_id>/lab-notes")
+def scan_chat_for_lab_notes(chat_id: str):
+    """Lab context found in the chat, to append to the notes. Saves nothing."""
+    from ..providers import default_model
+
+    chat = chat_store.get_chat(chat_id)
+    if chat is None:
+        return jsonify(error="unknown chat"), 404
+    credentials = getattr(auth.current_user(), "credentials", None)
+    if credentials is None:
+        return jsonify(error="Sign in with your lab account to scan a chat."), 403
+    body = request.get_json(silent=True) or {}
+    existing = body.get("existing")
+    if not isinstance(existing, str):
+        existing = ""
+    model = biomni_runner.get_model() or default_model()
+    try:
+        return jsonify(workflow.lab_notes_from_chat(chat["messages"], existing, model, credentials))
+    except workflow.CondenseFailed as exc:
+        return jsonify(error=str(exc)), 502
+    except Exception as exc:  # noqa: BLE001 — shown in the editor; the draft is untouched
+        logging.getLogger("biomnikhil.page").exception("scanning chat for lab notes failed")
+        return jsonify(error=biomni_runner._friendly_error(exc)), 502
+
+
 @bp.get("/files")
 def list_files():
-    return jsonify(files=library.list_files())
+    return jsonify(files=library.list_files(), folders=library.made_folders())
 
 
 @bp.post("/files")
@@ -527,14 +615,22 @@ def upload_files():
     uploads = request.files.getlist("files")
     if not uploads:
         return jsonify(error="no files provided"), 400
+    chat_id = request.form.get("chat_id") or None
+    folder = request.form.get("folder") or None
+    try:
+        library.clean_folder(folder)
+    except library.LibraryError as exc:
+        return jsonify(error=str(exc)), 400
     Config.UPLOAD_PATH.mkdir(parents=True, exist_ok=True)
+    user = auth.current_user()
+    author = user.email if user else None
     saved = []
     for f in uploads:
         name = secure_filename(f.filename or "")
         if not name:
             continue
         f.save(Config.UPLOAD_PATH / name)
-        library.record_upload(name)
+        library.record_upload(name, chat_id, folder, author=author)
         saved.append(name)
     if not saved:
         return jsonify(error="no valid filenames"), 400
@@ -552,6 +648,121 @@ def delete_file(name: str):
     return jsonify(ok=True)
 
 
+@bp.get("/files/<name>")
+def get_library_file(name: str):
+    """Serve a User Files file, inline to view or with ?dl=1 to download.
+    Uploads are no more trusted than agent output, so the same headers as
+    /tasks/<id>/outputs apply."""
+    safe = secure_filename(name)
+    if not safe or not (Config.UPLOAD_PATH / safe).is_file():
+        abort(404)
+    as_attachment = request.args.get("dl") == "1"
+    response = send_from_directory(Config.UPLOAD_PATH, safe, as_attachment=as_attachment)
+    if safe.lower().rsplit(".", 1)[-1] in _SCRIPTABLE_EXTS:
+        response.headers["Content-Security-Policy"] = "sandbox allow-scripts"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@bp.post("/files/<name>/rename")
+def rename_library_file(name: str):
+    body = request.get_json(silent=True) or {}
+    try:
+        new_name = library.rename_file(name, body.get("name"))
+    except library.LibraryError as exc:
+        return jsonify(error=str(exc)), 409 if "already exists" in str(exc) else 400
+    if new_name is None:
+        return jsonify(error="unknown file"), 404
+    return jsonify(name=new_name)
+
+
+def _names_from_body(body) -> list:
+    names = body.get("names")
+    if not isinstance(names, list) or not names:
+        raise library.LibraryError("names must be a non-empty list")
+    return names
+
+
+@bp.post("/files/delete")
+def delete_library_files():
+    body = request.get_json(silent=True) or {}
+    try:
+        deleted = library.delete_files(_names_from_body(body))
+    except library.LibraryError as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(deleted=deleted)
+
+
+@bp.post("/files/move")
+def move_library_files():
+    """Move several files to one folder; a null folder puts each back under its chat."""
+    body = request.get_json(silent=True) or {}
+    try:
+        moved = library.move_files(_names_from_body(body), body.get("folder"))
+    except library.LibraryError as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(moved=moved)
+
+
+@bp.post("/files/tags")
+def change_library_tags():
+    """Add and remove tags on several files: {names, add: [...], remove: [...]}."""
+    body = request.get_json(silent=True) or {}
+    try:
+        changed = library.change_tags(_names_from_body(body), body.get("add"), body.get("remove"))
+    except library.LibraryError as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(changed=changed)
+
+
+@bp.post("/files/zip")
+def zip_library_files():
+    body = request.get_json(silent=True) or {}
+    try:
+        paths = library.existing_paths(_names_from_body(body))
+    except library.LibraryError as exc:
+        return jsonify(error=str(exc)), 400
+    if not paths:
+        return jsonify(error="none of the requested files exist"), 404
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in paths:
+            zf.write(path, arcname=path.name)
+    buf.seek(0)
+    return send_file(buf, mimetype="application/zip", as_attachment=True, download_name="user-files.zip")
+
+
+@bp.post("/folders")
+def create_library_folder():
+    body = request.get_json(silent=True) or {}
+    try:
+        folder = library.create_folder(body.get("name"))
+    except library.LibraryError as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(name=folder), 201
+
+
+@bp.post("/folders/rename")
+def rename_library_folder():
+    body = request.get_json(silent=True) or {}
+    try:
+        folder = library.rename_folder(body.get("name"), body.get("new_name"))
+    except library.LibraryError as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(name=folder)
+
+
+@bp.post("/folders/delete")
+def delete_library_folder():
+    """Remove a folder; its files are kept and go to Unsorted."""
+    body = request.get_json(silent=True) or {}
+    try:
+        moved = library.delete_folder(body.get("name"))
+    except library.LibraryError as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(moved=moved)
+
+
 @bp.put("/files/<name>/tags")
 def set_file_tags(name: str):
     safe = secure_filename(name)
@@ -563,6 +774,21 @@ def set_file_tags(name: str):
     if tags is None:
         return jsonify(error="unknown file"), 404
     return jsonify(tags=tags)
+
+
+@bp.put("/files/<name>/folder")
+def set_file_folder(name: str):
+    """Move a file to a named folder; a null or empty folder puts it back
+    under the chat it came from."""
+    safe = secure_filename(name)
+    body = request.get_json(silent=True) or {}
+    try:
+        found = library.set_folder(safe, body.get("folder"))
+    except library.LibraryError as exc:
+        return jsonify(error=str(exc)), 400
+    if not found:
+        return jsonify(error="unknown file"), 404
+    return jsonify(ok=True)
 
 
 def _output_file(task_id, relpath) -> Path | None:
@@ -602,7 +828,17 @@ def save_outputs_to_library():
         source = _output_file(task_id, relpath)
         if source is None:
             continue
-        name, is_new = library.save_output(source, chat_id, task_id, relpath)
+        address = chat_store.output_address(chat_id, task_id)
+        preprocessed = workflow.is_cleaned_copy(relpath)
+        derived_from = None
+        if preprocessed:
+            preprocess_folder = Config.OUTPUT_PATH / task_id / workflow.PREPROCESS_FOLDER
+            derived_from = workflow.cleaned_copy_original(preprocess_folder, relpath)
+        name, is_new = library.save_output(
+            source, chat_id, task_id, relpath, address,
+            preprocessed=preprocessed, derived_from=derived_from,
+            author=chat_store.output_agent(task_id, relpath),
+        )
         saved.append({"task_id": task_id, "path": relpath, "name": name, "new": is_new})
     if not saved:
         return jsonify(error="none of the requested files exist"), 404
@@ -631,7 +867,7 @@ def answer_task(task_id: str):
     text = body.get("text")
     if not isinstance(text, str) or not text.strip():
         return jsonify(error="empty answer"), 400
-    if not registry.answer(task_id, text.strip()):
+    if not biomni_runner.answer_question(task_id, text.strip()):
         return jsonify(error="this run isn't waiting for an answer"), 409
     return jsonify(ok=True)
 
@@ -657,7 +893,12 @@ def get_output_file(task_id: str, relpath: str):
     # any ../ escape attempt — this is the actual traversal guard.
     as_attachment = request.args.get("dl") == "1"
     try:
-        response = send_from_directory(task_dir, relpath, as_attachment=as_attachment)
+        download_name = None
+        if as_attachment:
+            address = chat_store.output_address(None, task_id)
+            download_name = library.output_name(Path(relpath).name, address)
+        response = send_from_directory(task_dir, relpath, as_attachment=as_attachment,
+                                       download_name=download_name)
     except FileNotFoundError:
         abort(404)
     # Agent-written files are untrusted: an .html/.svg served inline on this
@@ -704,7 +945,11 @@ def zip_output_files():
                 continue  # rel escaped its task dir — skip, don't error the whole batch
             if not candidate.is_file():
                 continue
-            arcname = f"{task_id}/{rel}"
+            # Each run's files keep their names (they may refer to each other),
+            # in a folder named for the answer's address, or the run's id.
+            address = chat_store.output_address(None, task_id)
+            folder = address if library.is_address(address) else task_id
+            arcname = f"{folder}/{candidate.relative_to(task_dir.resolve()).as_posix()}"
             if arcname in seen:
                 continue
             seen.add(arcname)
@@ -736,7 +981,7 @@ def save_output_files():
     if not entries:
         return jsonify(error="no files given"), 400
 
-    sources = []
+    names = {}  # source file -> its name in the folder
     for entry in entries:
         task_id = secure_filename(str(entry.get("task_id") or ""))
         rel = str(entry.get("path") or "")
@@ -748,9 +993,9 @@ def save_output_files():
             candidate.relative_to(task_dir.resolve())
         except ValueError:
             continue  # rel escaped its task dir — skip, don't error the whole batch
-        if candidate.is_file() and candidate not in sources:
-            sources.append(candidate)
-    if not sources:
+        if candidate.is_file() and candidate not in names:
+            names[candidate] = library.output_name(candidate.name, chat_store.output_address(None, task_id))
+    if not names:
         return jsonify(error="none of the requested files exist"), 404
 
     downloads = Path.home() / "Downloads"
@@ -765,15 +1010,15 @@ def save_output_files():
             attempt += 1
             folder = downloads / f"{base_name}-{attempt}"
 
-    for source in sources:
-        target = folder / source.name
+    for source, name in names.items():
+        target = folder / name
         copy_number = 1
         while target.exists():
             copy_number += 1
-            target = folder / f"{source.stem} ({copy_number}){source.suffix}"
+            target = folder / f"{Path(name).stem} ({copy_number}){Path(name).suffix}"
         shutil.copy2(source, target)
 
-    return jsonify(folder=str(folder), count=len(sources))
+    return jsonify(folder=str(folder), count=len(names))
 
 
 @bp.get("/tasks/<task_id>/stream")
@@ -804,6 +1049,9 @@ def stream_task(task_id: str):
                         "error": snap.get("error"),
                         "files": snap.get("files") or [],
                         "cancelled": snap.get("cancelled"),
+                        "address": snap.get("address"),
+                        "flag": snap.get("flag"),
+                        "stages": snap.get("stages") or [],
                     }
                 )
                 return
@@ -819,7 +1067,28 @@ def stream_task(task_id: str):
 @bp.get("/leads")
 def list_leads_route():
     """Every lead on the Leads board; see services/leads.py."""
-    return jsonify(leads=leads.list_leads())
+    return jsonify(leads=leads.add_chat_titles(leads.list_leads()))
+
+
+@bp.get("/leads/export.<kind>")
+def export_leads_route(kind: str):
+    """The board as a Markdown, CSV or PDF download, without archived leads."""
+    board = leads.on_board(leads.list_leads())
+    if kind == "md":
+        body, mimetype = leads.export_markdown(board), "text/markdown"
+    elif kind == "csv":
+        body, mimetype = leads.export_csv(board), "text/csv"
+    elif kind == "pdf":
+        from ..services import leads_pdf
+
+        body, mimetype = leads_pdf.export_pdf(leads.add_chat_titles(board)), "application/pdf"
+    else:
+        return jsonify(error="export as md, csv or pdf"), 404
+    return Response(
+        body,
+        mimetype=mimetype,
+        headers={"Content-Disposition": f'attachment; filename="findings.{kind}"'},
+    )
 
 
 @bp.post("/leads")
@@ -832,10 +1101,52 @@ def create_lead_route():
             chat_id=body.get("chat_id"),
             notes=body.get("notes"),
             next_experiment=body.get("next_experiment"),
+            address=body.get("address"),
         )
     except leads.LeadError as exc:
         return jsonify(error=str(exc)), 400
     return jsonify(lead=lead), 201 if created else 200
+
+
+@bp.get("/leads/flagged")
+def flagged_answers_route():
+    """Answers the automatic check flagged promising or interesting and not yet
+    dealt with; see leads.check_answer and leads.open_flagged_answers."""
+    return jsonify(answers=leads.open_flagged_answers())
+
+
+@bp.post("/leads/flagged/dismiss")
+def dismiss_flagged_route():
+    body = request.get_json(silent=True) or {}
+    try:
+        leads.dismiss_answer(body.get("address"))
+    except leads.LeadError as exc:
+        return jsonify(error=str(exc)), 400
+    return "", 204
+
+
+@bp.post("/leads/suggest")
+def suggest_leads_route():
+    """Findings picked out of an answer, for the user to choose from. Saves nothing."""
+    from ..providers import default_model
+
+    body = request.get_json(silent=True) or {}
+    answer = body.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        return jsonify(error="There's no answer to read."), 400
+    if len(answer) > leads.MAX_EVIDENCE_CHARS:
+        return jsonify(error=f"Suggestions take answers up to {leads.MAX_EVIDENCE_CHARS:,} characters."), 400
+    credentials = getattr(auth.current_user(), "credentials", None)
+    if credentials is None:
+        return jsonify(error="Sign in with your lab account to suggest findings."), 403
+    model = biomni_runner.get_model() or default_model()
+    try:
+        return jsonify(suggestions=leads.suggest_findings(answer, model, credentials))
+    except workflow.CondenseFailed as exc:
+        return jsonify(error=str(exc)), 502
+    except Exception as exc:  # noqa: BLE001 — shown under the answer; nothing is saved
+        logging.getLogger("biomnikhil.page").exception("suggesting findings failed")
+        return jsonify(error=biomni_runner._friendly_error(exc)), 502
 
 
 @bp.patch("/leads/<lead_id>")
@@ -846,12 +1157,12 @@ def update_lead_route(lead_id: str):
     except leads.LeadError as exc:
         return jsonify(error=str(exc)), 400
     if lead is None:
-        return jsonify(error="unknown lead"), 404
+        return jsonify(error="unknown finding"), 404
     return jsonify(lead=lead)
 
 
 @bp.delete("/leads/<lead_id>")
 def delete_lead_route(lead_id: str):
     if not leads.delete_lead(lead_id):
-        return jsonify(error="unknown lead"), 404
+        return jsonify(error="unknown finding"), 404
     return "", 204

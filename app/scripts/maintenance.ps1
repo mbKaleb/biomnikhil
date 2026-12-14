@@ -3,7 +3,7 @@
 # closes the app):
 #
 #   -Action setup     installs again in the setup window, which can open the app
-#   -Action cleanup   app\uninstall.ps1 -Mode cleanup in this console, then opens the app
+#   -Action cleanup   app\scripts\uninstall.ps1 -Mode cleanup in this console, then opens the app
 
 param(
     [Parameter(Mandatory = $true)]
@@ -11,7 +11,7 @@ param(
     [string]$Action
 )
 
-$Root = Split-Path -Parent $PSScriptRoot
+$Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
 function Test-AppClosed {
     $port = "8000"
@@ -46,14 +46,14 @@ for ($waited = 0; $waited -lt 60; $waited++) {
 }
 
 if ($Action -eq "setup") {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File "$Root\app\setup.ps1" -Reinstall
+    & powershell -NoProfile -ExecutionPolicy Bypass -File "$Root\app\scripts\setup.ps1" -Reinstall
     exit $LASTEXITCODE
 }
 
-& powershell -NoProfile -ExecutionPolicy Bypass -File "$Root\app\uninstall.ps1" -Mode cleanup
+& powershell -NoProfile -ExecutionPolicy Bypass -File "$Root\app\scripts\uninstall.ps1" -Mode cleanup
 Write-Host ""
 Read-Host "Press Enter to close this window and open biomnikhil again" | Out-Null
 # Cleanup can delete this folder when the app runs from a stray copy.
-if (Test-Path -LiteralPath "$Root\app\run.ps1") {
-    Start-Process powershell -WindowStyle Hidden -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$Root\app\run.ps1`""
+if (Test-Path -LiteralPath "$Root\app\scripts\run.ps1") {
+    Start-Process powershell -WindowStyle Hidden -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$Root\app\scripts\run.ps1`""
 }

@@ -1,6 +1,6 @@
 # uninstall.ps1 - removes biomnikhil from this PC. Started by double-clicking
 # uninstall-windows.cmd, by the Start menu's Uninstall biomnikhil entry, or:
-#   powershell -ExecutionPolicy Bypass -File app\uninstall.ps1 [-Mode uninstall|cleanup]
+#   powershell -ExecutionPolicy Bypass -File app\scripts\uninstall.ps1 [-Mode uninstall|cleanup]
 #
 # Without -Mode it asks which of the two to do.
 #
@@ -54,7 +54,7 @@ if ($Mode -and ($Mode -ne "uninstall") -and ($Mode -ne "cleanup")) {
 }
 
 if (-not $StartedFrom) {
-    $originalRoot = Split-Path -Parent $PSScriptRoot
+    $originalRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $tempRoot = [IO.Path]::GetTempPath()
     $tempFolder = Join-Path $tempRoot ("biomnikhil-uninstall-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $tempFolder | Out-Null

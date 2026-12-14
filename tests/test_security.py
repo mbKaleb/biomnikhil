@@ -98,6 +98,6 @@ def test_save_copies_outputs_into_one_downloads_folder(client, signed_in, token,
     assert response.get_json()["count"] == 2
     folder = Path(response.get_json()["folder"])
     assert folder.parent == tmp_path / "Downloads"
-    assert (folder / "table.csv").read_bytes() == b"first"
-    assert (folder / "table (2).csv").read_bytes() == b"second"
+    assert (folder / "table-genai.csv").read_bytes() == b"first"
+    assert (folder / "table-genai (2).csv").read_bytes() == b"second"
     assert not (folder / "secret.txt").exists()

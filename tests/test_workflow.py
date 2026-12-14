@@ -55,6 +55,19 @@ def _run(features, input_files=None, lab_context=""):
     return registry.get(task.id)
 
 
+def _stage(task, key):
+    for stage in task["stages"]:
+        if stage["key"] == key:
+            return stage
+    raise AssertionError(f"no {key} stage")
+
+
+def _stage_text(task, key):
+    """What the answer's tab for that agent shows, lowercased."""
+    stage = _stage(task, key)
+    return f"{stage['summary']}\n{stage['report']}".lower()
+
+
 def test_all_off_runs_only_the_main_agent(agents):
     built = agents(["the answer"])
     task = _run({})
@@ -65,7 +78,7 @@ def test_all_off_runs_only_the_main_agent(agents):
 
 def test_features_are_only_on_when_exactly_true():
     selected = workflow.selected_features({"review": "true", "context": True, "other": True})
-    assert selected == {"context": True, "preprocess": False, "assay": False, "review": False}
+    assert selected == {"context": True, "preprocess": False, "assay": False, "review": False, "findings": False}
 
 
 def test_preprocess_runs_first_and_main_gets_its_output(agents, tmp_path):
@@ -95,7 +108,7 @@ def test_blocked_preprocess_stops_the_task_and_review(agents, tmp_path):
 def test_preprocess_without_a_status_warns(agents, tmp_path):
     agents(["the answer"], preprocess=["looks fine"])
     task = _run({"preprocess": True}, [tmp_path / "data.csv"])
-    assert "clear status" in task["result"]
+    assert "clear status" in _stage_text(task, "preprocess")
 
 
 def test_status_and_verdict_only_count_at_the_start():
@@ -184,7 +197,7 @@ def test_failed_preprocess_still_runs_the_task_and_says_so(agents, tmp_path):
     task = _run({"preprocess": True}, [tmp_path / "data.csv"])
     assert built["main"].prompts
     assert task["status"] == "done"
-    assert "original files" in task["result"]
+    assert "original files" in _stage_text(task, "preprocess")
 
 
 def test_stopping_in_preprocess_stops_the_run(agents, tmp_path):
@@ -207,7 +220,7 @@ def test_review_sees_code_and_answer_but_not_the_reasoning(agents):
     code_file = Config.OUTPUT_PATH / task["id"] / workflow.REVIEW_FOLDER / "analysis-code.txt"
     assert code_file.read_text() == "print(1)"
     assert task["result"].startswith("the answer")
-    assert "VERDICT: HOLDS" in task["result"]
+    assert "verdict: holds" in _stage_text(task, "review")
 
 
 def test_each_agent_starts_from_an_empty_namespace(agents, tmp_path):
@@ -221,20 +234,20 @@ def test_failed_review_keeps_the_answer_and_says_unreviewed(agents):
     task = _run({"review": True})
     assert task["status"] == "done"
     assert task["result"].startswith("the answer")
-    assert "unreviewed" in task["result"]
+    assert "unreviewed" in _stage_text(task, "review")
 
 
 def test_stopping_in_review_keeps_the_answer(agents):
     agents(["the answer"], review=[RuntimeError("stopped by user")])
     task = _run({"review": True})
     assert task["result"].startswith("the answer")
-    assert "unreviewed" in task["result"]
+    assert "unreviewed" in _stage_text(task, "review")
 
 
 def test_review_without_a_verdict_is_not_a_pass(agents):
     built = agents(["the answer"], review=["seems fine"])
     task = _run({"review": True})
-    assert "no clear verdict" in task["result"]
+    assert "no clear verdict" in _stage_text(task, "review")
     assert len(built["main"].prompts) == 1
 
 
@@ -245,15 +258,15 @@ def test_failing_review_triggers_exactly_one_revision(agents):
     assert len(built["review"].prompts) == 1
     assert "wrong stat" in built["main"].prompts[1]
     assert task["result"].startswith("second")
-    assert "first" in task["result"]
-    assert "wasn't re-reviewed" in task["result"]
+    assert "first" in _stage_text(task, "review")
+    assert "wasn't re-reviewed" in _stage_text(task, "review")
 
 
 def test_failed_revision_keeps_the_original_and_the_warning(agents):
     agents(["first", RuntimeError("boom")], review=["VERDICT: DOES NOT HOLD\nwrong"])
     task = _run({"review": True})
     assert task["result"].startswith("first")
-    assert "did not hold up" in task["result"]
+    assert "didn't hold up" in _stage_text(task, "review")
 
 
 def test_caveats_verdict_is_not_read_as_a_plain_pass():
@@ -274,8 +287,8 @@ def test_assay_runs_after_the_main_agent_on_its_code(agents, tmp_path):
     code_file = Config.OUTPUT_PATH / task["id"] / workflow.ASSAY_FOLDER / "analysis-code.txt"
     assert code_file.read_text() == "print(1)"
     assert task["result"].startswith("the answer")
-    assert "**Planted-truth assay**" in task["result"]
-    assert "2x found 90%" in task["result"]
+    assert _stage(task, "assay")["state"] == "ran"
+    assert "2x found 90%" in _stage_text(task, "assay")
 
 
 def test_assay_is_skipped_without_files(agents):
@@ -306,8 +319,8 @@ def test_an_assay_that_tested_nothing_says_so(agents, tmp_path, reply, expected_
     agents(["the answer"], assay=[reply])
     task = _run({"assay": True}, [tmp_path / "data.csv"])
     assert task["result"].startswith("the answer")
-    assert expected_heading in task["result"]
-    assert "**Planted-truth assay**" not in task["result"]
+    assert expected_heading in _stage_text(task, "assay")
+    assert _stage(task, "assay")["state"] != "ran"
 
 
 def test_assay_status_only_counts_at_the_start():
@@ -320,7 +333,7 @@ def test_failed_assay_keeps_the_answer_and_says_untested(agents, tmp_path):
     task = _run({"assay": True}, [tmp_path / "data.csv"])
     assert task["status"] == "done"
     assert task["result"].startswith("the answer")
-    assert "untested" in task["result"]
+    assert "untested" in _stage_text(task, "assay")
 
 
 def test_review_sees_the_assay_results(agents, tmp_path):
@@ -343,8 +356,8 @@ def test_stopping_in_the_assay_skips_the_review(agents, tmp_path, monkeypatch):
     task = _run({"assay": True, "review": True}, [tmp_path / "data.csv"])
     assert built["review"].prompts == []
     assert task["result"].startswith("the answer")
-    assert "untested" in task["result"]
-    assert "unreviewed" in task["result"]
+    assert "untested" in _stage_text(task, "assay")
+    assert "unreviewed" in _stage_text(task, "review")
     assert saved == []
 
 

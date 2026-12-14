@@ -1,8 +1,8 @@
 #!/bin/bash
-# Double-click to remove biomnikhil from this Mac. It runs app/uninstall-mac.sh
+# Double-click to remove biomnikhil from this Mac. It runs app/scripts/uninstall-mac.sh
 # in this window, which lists everything first and asks before deleting.
 launcher_folder="$(cd -P -- "$(dirname -- "$0")" && pwd -P)"
-uninstaller="$launcher_folder/app/uninstall-mac.sh"
+uninstaller="$launcher_folder/app/scripts/uninstall-mac.sh"
 if [ ! -f "$uninstaller" ]; then
   echo "Can't find $uninstaller."
   exit 1

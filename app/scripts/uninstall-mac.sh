@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # uninstall-mac.sh - removes biomnikhil from this Mac. Started by double-clicking
 # uninstall-mac.command, or:
-#   bash ~/Library/biomnikhil/app/uninstall-mac.sh [--uninstall | --cleanup]
+#   bash ~/Library/biomnikhil/app/scripts/uninstall-mac.sh [--uninstall | --cleanup]
 #
 # Without an option it asks which of the two to do.
 #
@@ -596,12 +596,12 @@ consider_installs_named_in_shortcuts() {  # an older install can be anywhere
   local applications="$HOME_FOLDER/Applications"
   if /usr/bin/grep -q 'edu.ucla.biomnikhil' "$applications/biomnikhil.app/Contents/Info.plist" 2>/dev/null \
      && [ ! -L "$applications/biomnikhil.app" ]; then
-    consider_install "$(root_named_in_shortcut "$applications/biomnikhil.app/Contents/MacOS/biomnikhil" run-mac.sh)" \
+    consider_install "$(root_named_in_shortcut "$applications/biomnikhil.app/Contents/MacOS/biomnikhil" scripts/run-mac.sh)" \
                      "the folder the biomnikhil app starts"
   fi
   local uninstall_shortcut="$applications/Uninstall biomnikhil.command"
   if /usr/bin/grep -q 'biomnikhil uninstaller shortcut' "$uninstall_shortcut" 2>/dev/null; then
-    consider_install "$(root_named_in_shortcut "$uninstall_shortcut" uninstall-mac.sh)" \
+    consider_install "$(root_named_in_shortcut "$uninstall_shortcut" scripts/uninstall-mac.sh)" \
                      "the folder the uninstaller shortcut names"
   fi
 }
@@ -1011,12 +1011,12 @@ consider_roots_named_in_shortcuts() {  # an install can be anywhere a shortcut s
   local named=""
   if /usr/bin/grep -q 'edu.ucla.biomnikhil' "$applications/biomnikhil.app/Contents/Info.plist" 2>/dev/null \
      && [ ! -L "$applications/biomnikhil.app" ]; then
-    named="$(root_named_in_shortcut "$applications/biomnikhil.app/Contents/MacOS/biomnikhil" run-mac.sh)"
+    named="$(root_named_in_shortcut "$applications/biomnikhil.app/Contents/MacOS/biomnikhil" scripts/run-mac.sh)"
     remember_shortcut_root "$named"
   fi
   local uninstall_shortcut="$applications/Uninstall biomnikhil.command"
   if /usr/bin/grep -q 'biomnikhil uninstaller shortcut' "$uninstall_shortcut" 2>/dev/null; then
-    named="$(root_named_in_shortcut "$uninstall_shortcut" uninstall-mac.sh)"
+    named="$(root_named_in_shortcut "$uninstall_shortcut" scripts/uninstall-mac.sh)"
     remember_shortcut_root "$named"
   fi
 }
@@ -1214,8 +1214,8 @@ offer_dead_shortcuts() {  # shortcuts to a folder that's gone, which this cleanu
   local named=""
   if /usr/bin/grep -q 'edu.ucla.biomnikhil' "$app_bundle/Contents/Info.plist" 2>/dev/null \
      && [ ! -L "$app_bundle" ]; then
-    named="$(root_named_in_shortcut "$app_bundle/Contents/MacOS/biomnikhil" run-mac.sh)"
-    if [ -n "$named" ] && [ ! -f "$named/app/run-mac.sh" ]; then
+    named="$(root_named_in_shortcut "$app_bundle/Contents/MacOS/biomnikhil" scripts/run-mac.sh)"
+    if [ -n "$named" ] && [ ! -f "$named/app/scripts/run-mac.sh" ]; then
       reset_plan
       add_to_plan "$app_bundle" "app shortcut"
       local desktop_alias="$HOME_FOLDER/Desktop/biomnikhil.app"
@@ -1230,8 +1230,8 @@ offer_dead_shortcuts() {  # shortcuts to a folder that's gone, which this cleanu
   local uninstall_shortcut="$applications/Uninstall biomnikhil.command"
   if [ -f "$uninstall_shortcut" ] && [ ! -L "$uninstall_shortcut" ] \
      && /usr/bin/grep -q 'biomnikhil uninstaller shortcut' "$uninstall_shortcut" 2>/dev/null; then
-    named="$(root_named_in_shortcut "$uninstall_shortcut" uninstall-mac.sh)"
-    if [ -n "$named" ] && [ ! -f "$named/app/uninstall-mac.sh" ]; then
+    named="$(root_named_in_shortcut "$uninstall_shortcut" scripts/uninstall-mac.sh)"
+    if [ -n "$named" ] && [ ! -f "$named/app/scripts/uninstall-mac.sh" ]; then
       reset_plan
       add_to_plan "$uninstall_shortcut" "$LABEL_UNINSTALLER"
       echo
@@ -1329,7 +1329,7 @@ main() {
   local script_folder
   script_folder="$(canonical_folder "$(dirname -- "$0")")"
   local started_root
-  started_root="$(canonical_folder "$script_folder/..")"
+  started_root="$(canonical_folder "$script_folder/../..")"
   cd / || exit "$EXIT_REFUSED"
 
   if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then

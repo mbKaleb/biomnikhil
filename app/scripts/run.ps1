@@ -1,7 +1,7 @@
 # run.ps1 - Windows launcher, counterpart to run-mac.sh. Started by double-
 # clicking setup-windows.cmd (or the biomnikhil shortcut the installer
 # creates), or:
-#   powershell -ExecutionPolicy Bypass -File app\run.ps1
+#   powershell -ExecutionPolicy Bypass -File app\scripts\run.ps1
 #
 # Until biomnikhil is installed, this fetches uv (pinned below) into
 # runtime\tools, uses it to make a small Python environment with pywebview,
@@ -22,7 +22,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"  # Invoke-WebRequest crawls with its progress bar
 # Windows PowerShell 5.1 may not offer TLS 1.2 by default; GitHub needs it.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-$Root = Split-Path -Parent $PSScriptRoot
+$Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Venv = "$Root\runtime\.venv"
 $VenvPy = "$Venv\Scripts\python.exe"
 $Tools = "$Root\runtime\tools"
@@ -110,7 +110,7 @@ if ((Test-Path "$Root\app\VERSION") -and -not (Test-Path "$Root\.git") -and -not
     if ($updatePy) {
         $code = Invoke-Native { & $updatePy "$Root\app\installer\update.py" }
         if ($code -eq 0) {
-            & "$Root\app\run.ps1" @PSBoundParameters  # restart on the new script
+            & "$Root\app\scripts\run.ps1" @PSBoundParameters  # restart on the new script
             exit $LASTEXITCODE
         }
     }

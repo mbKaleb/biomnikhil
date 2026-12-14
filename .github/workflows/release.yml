@@ -8,7 +8,7 @@
 # The release carries biomnikhil-<version>-installer.zip: the tracked source at that tag
 # plus app/VERSION, for people to download, with everything in a
 # biomnikhil-installer/ folder. It also carries biomnikhil.zip, the same files in
-# a biomnikhil/ folder, because app/run.ps1 / app/run-mac.sh
+# a biomnikhil/ folder, because app/scripts/run.ps1 / app/scripts/run-mac.sh
 # update from the fixed URL
 # https://github.com/mbKaleb/biomnikhil/releases/latest/download/biomnikhil.zip
 # (installs already out there refuse any other folder name or zip name)

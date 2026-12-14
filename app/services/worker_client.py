@@ -21,6 +21,7 @@ import sys
 import threading
 
 from ..config import REPO_ROOT
+from . import sandbox
 from .tasks import registry
 
 logger = logging.getLogger(__name__)
@@ -46,13 +47,17 @@ class WorkerProcess:
         env = dict(os.environ)
         env["BIOMNI_ISOLATED_RUNS"] = "0"  # in the worker, agents run directly
         env["PYTHONUNBUFFERED"] = "1"
+        command = command or COMMAND
+        if sandbox.active():
+            proxy = sandbox.shared_proxy(_note_blocked)
+            command, env = sandbox.confine(command, env, proxy.port)
         options: dict = {}
         if os.name == "nt":
             options["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             options["start_new_session"] = True  # so Stop can take its children too
         self.process = subprocess.Popen(
-            command or COMMAND, cwd=str(REPO_ROOT), env=env,
+            command, cwd=str(REPO_ROOT), env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", bufsize=1, **options,
         )
@@ -119,6 +124,9 @@ _worker_lock = threading.Lock()
 # What the last worker run said about the agent it used, for the Integrity tab.
 state = {"built": False, "tools": []}
 _run_ids = itertools.count(1)
+# The run in progress, whose trace a blocked connection is noted in, and the
+# hosts already noted there.
+_current_run: dict = {}
 
 
 def current_worker(command: list[str] | None = None) -> WorkerProcess:
@@ -168,16 +176,20 @@ class RemoteAgent:
     def drive(
         self, prompt: str, task_id: str, chat_id: str | None, texts: list[str],
         effort: str | None, stage: str,
+        history: list[dict] | None = None, transcript: list[dict] | None = None,
     ) -> str:
         worker = current_worker()
         run_id = next(_run_ids)
+        _current_run.clear()
+        _current_run.update({"task_id": task_id, "chat_id": chat_id, "noted": set()})
         worker.send({
             "type": "run", "id": run_id, "role": self.role, "model": self.model,
-            "effort": effort, "stage": stage, "prompt": prompt,
+            "effort": effort, "stage": stage, "prompt": prompt, "history": history,
+            "keep_transcript": transcript is not None,
         })
         finished = False
         try:
-            answer = self._pump(worker, run_id, task_id, chat_id, texts)
+            answer = self._pump(worker, run_id, task_id, chat_id, texts, transcript)
             finished = True
             return answer
         except Exception as exc:
@@ -189,7 +201,7 @@ class RemoteAgent:
             if not finished:
                 stop_worker()  # Stop, a crash, or an error here: don't leave it running
 
-    def _pump(self, worker, run_id, task_id, chat_id, texts) -> str:
+    def _pump(self, worker, run_id, task_id, chat_id, texts, transcript=None) -> str:
         from .. import auth
         from . import biomni_runner, chat_store
 
@@ -217,15 +229,18 @@ class RemoteAgent:
             elif kind == "step":
                 text = message["text"]
                 texts.append(text)
-                registry.append_step(task_id, "agent", text)
+                address = None
                 if chat_id:  # persist the trace so a page refresh keeps it
-                    chat_store.add_message(chat_id, "trace", text)
+                    address = chat_store.add_message(chat_id, "trace", text)
+                registry.append_step(task_id, "agent", text, address)
             elif kind == "note":
                 biomni_runner._post_notice(task_id, chat_id, message["text"])
             elif kind == "ask":
                 self._show_question(worker, task_id, chat_id, message["question"])
             elif kind == "done":
                 _add_usage(message.get("usage"))
+                if transcript is not None:
+                    transcript[:] = message.get("transcript") or []
                 return message["answer"]
             elif kind == "error":
                 _add_usage(message.get("usage"))
@@ -253,20 +268,35 @@ class RemoteAgent:
         of its own so this side keeps signing the worker's calls meanwhile."""
         from . import chat_store
 
-        registry.ask(task_id, question)
+        address = None
         if chat_id:
-            chat_store.add_message(chat_id, "question", question)
+            address = chat_store.add_message(chat_id, "question", question)
+        registry.ask(task_id, question, address)
 
         def forward_answer() -> None:
             try:
                 answer = registry.wait_for_answer(task_id)
             except RuntimeError:
                 return  # stopped: the run is already ending
-            if chat_id:
-                chat_store.add_message(chat_id, "answer", answer)
+            # answer_question already saved it to the chat.
             worker.send({"type": "answer", "text": answer})
 
         threading.Thread(target=forward_answer, daemon=True).start()
+
+
+def _note_blocked(host: str, port: int, reason: str) -> None:
+    """Says in the run's trace that the proxy refused a connection, once per
+    host, so the user knows why a tool came back empty."""
+    from . import biomni_runner
+
+    run = dict(_current_run)
+    if not run or host in run["noted"]:
+        return
+    run["noted"].add(host)
+    biomni_runner._post_notice(
+        run["task_id"], run["chat_id"],
+        f"Blocked a connection to {host}: {reason}. To allow it, add it to app/allowed_hosts.txt and restart.",
+    )
 
 
 def _death_message(worker: WorkerProcess) -> str:

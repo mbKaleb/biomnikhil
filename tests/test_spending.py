@@ -148,6 +148,31 @@ def test_stages_add_up_across_runs():
     assert totals["assay"]["output_tokens"] == 3
 
 
+def test_stage_costs_add_up_to_the_runs_cost():
+    runs = [
+        {"task_id": "a", "user": "ana", "model": None, "at": 1.0, "stages": _stages(100, 10, 30, 3)},
+        {"task_id": "b", "user": "ana", "model": None, "at": 2.0, "stages": _stages(50, 5)},
+    ]
+    rows = biomni_runner.chat_stage_breakdown(runs)
+    stage_total = 0.0
+    for row in rows:
+        stage_total += row["cost"]
+    run_total = 0.0
+    for run in runs:
+        run_total += biomni_runner.estimated_cost(run["model"], run["stages"])
+    assert stage_total == pytest.approx(run_total)
+    assert stage_total > 0
+
+
+def test_a_stage_with_an_unpriced_run_has_no_cost():
+    runs = [
+        {"task_id": "a", "user": "ana", "model": None, "at": 1.0, "stages": _stages(100, 10)},
+        {"task_id": "b", "user": "ana", "model": "mystery-model", "at": 2.0, "stages": _stages(50, 5)},
+    ]
+    rows = biomni_runner.chat_stage_breakdown(runs)
+    assert rows[0]["cost"] is None
+
+
 def test_users_are_ranked_by_share_of_cost():
     runs = [
         {"task_id": "a", "user": "ana", "model": None, "at": 1.0, "stages": _stages(100, 0)},

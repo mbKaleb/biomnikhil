@@ -173,7 +173,7 @@ def release(signing_key, tmp_path, monkeypatch):
     zip_path = releases / "biomnikhil.zip"
     _make_release_zip(zip_path, "0.3.0", {
         "app/routes.py": b"new",
-        "app/run-mac.sh": b"#!/bin/bash\n",
+        "app/scripts/run-mac.sh": b"#!/bin/bash\n",
         "setup-mac.command": b"#!/bin/bash\n",
     })
     statement = _statement("0.3.0", update.sha256_of(zip_path))
@@ -418,13 +418,13 @@ def test_turning_beta_off_keeps_a_test_build_until_a_newer_full_release(release)
 
 def test_launchers_check_for_updates_on_test_builds():
     repo = Path(__file__).resolve().parents[1]
-    assert "!= *-*" not in (repo / "app" / "run-mac.sh").read_text()
-    assert 'Contains("-")' not in (repo / "app" / "run.ps1").read_text()
+    assert "!= *-*" not in (repo / "app" / "scripts" / "run-mac.sh").read_text()
+    assert 'Contains("-")' not in (repo / "app" / "scripts" / "run.ps1").read_text()
 
 
 def test_windows_launcher_does_not_update_under_a_running_app():
     # tests/test_launch_mac.py runs the Mac launcher; this is the same rule in run.ps1.
-    launcher = (Path(__file__).resolve().parents[1] / "app" / "run.ps1").read_text()
+    launcher = (Path(__file__).resolve().parents[1] / "app" / "scripts" / "run.ps1").read_text()
     update_check = launcher[launcher.index("if ((Test-Path \"$Root\\app\\VERSION\")"):]
     update_check = update_check[:update_check.index("{")]
     assert '-not (Test-App "http://localhost:$(Get-Port)")' in update_check
@@ -439,26 +439,28 @@ def test_apply_removes_old_root_files(tmp_path):
     (release / "setup-mac.command").write_text("new")
     (install / "run.ps1").write_text("old")
     (install / "run-mac.sh").write_text("old")
+    (install / "app" / "run-mac.sh").write_text("old")
 
     update.apply(release, install)
 
     assert not (install / "run.ps1").exists()
     assert not (install / "run-mac.sh").exists()
+    assert not (install / "app" / "run-mac.sh").exists()
     assert (install / "setup-mac.command").read_text() == "new"
 
 
 def test_apply_brings_the_uninstall_launchers_to_the_install(tmp_path):
     release = tmp_path / "release"
     install = tmp_path / "install"
-    (release / "app").mkdir(parents=True)
-    (install / "app").mkdir(parents=True)
+    (release / "app" / "scripts").mkdir(parents=True)
+    (install / "app" / "scripts").mkdir(parents=True)
     (release / "app" / "VERSION").write_text("9.9.9\n")
-    (release / "app" / "uninstall-mac.sh").write_text("new")
+    (release / "app" / "scripts" / "uninstall-mac.sh").write_text("new")
     (release / "uninstall-mac.command").write_text("new")
     (release / "uninstall-windows.cmd").write_text("new")
 
     update.apply(release, install)
 
-    assert (install / "app" / "uninstall-mac.sh").exists()
+    assert (install / "app" / "scripts" / "uninstall-mac.sh").exists()
     assert (install / "uninstall-mac.command").exists()
     assert (install / "uninstall-windows.cmd").exists()

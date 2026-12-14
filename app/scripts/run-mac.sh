@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Mac launcher, counterpart to run.ps1. Started by double-clicking
 # setup-mac.command (or the biomnikhil app the installer creates), or
-# `bash app/run-mac.sh`.
+# `bash app/scripts/run-mac.sh`.
 #
 # Until biomnikhil is installed, this fetches uv (pinned below) into
 # runtime/tools, uses it to make a small Python environment with pywebview,
@@ -15,7 +15,7 @@
 #   BIOMNIKHIL_NO_DIALOGS=1  install and run in this window, no installer or app window
 #   BIOMNIKHIL_REINSTALL=1   install again
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 VENV="$ROOT/runtime/.venv"
 UV="$ROOT/runtime/tools/uv"
@@ -88,7 +88,7 @@ if [ -f app/VERSION ] && [ ! -d .git ] && [ -z "${BIOMNIKHIL_NO_UPDATE:-}" ] && 
   if [ -n "$update_py" ]; then
     code=0
     "$update_py" app/installer/update.py || code=$?
-    [ "$code" != 0 ] || exec bash app/run-mac.sh "$@"  # restart on the new script
+    [ "$code" != 0 ] || exec bash app/scripts/run-mac.sh "$@"  # restart on the new script
   fi
 fi
 

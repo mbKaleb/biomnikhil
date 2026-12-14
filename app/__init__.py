@@ -15,7 +15,7 @@ def create_app() -> Flask:
     app = Flask(__name__)
     app.config.from_object(Config)
 
-    # waitress (used by run-mac.sh / run.ps1) doesn't print per-request
+    # waitress (used by scripts/run-mac.sh / scripts/run.ps1) doesn't print per-request
     # access lines the way Flask's dev server does — without this, the
     # server looks silent/hung for every successful request even though
     # it's working fine. Mirrors the "127.0.0.1 - - [date] "GET ..." 200"

@@ -1,4 +1,4 @@
-"""app/uninstall-mac.sh, run for real on fake trees under a temporary HOME. The
+"""app/scripts/uninstall-mac.sh, run for real on fake trees under a temporary HOME. The
 script is always a copy inside the fake tree, so it never sees a real install."""
 import http.client
 import http.server
@@ -50,8 +50,8 @@ def _make_install(root, env_lines=()):
     """An install with the uninstaller in it, on a port nothing listens on."""
     _write(root / "app" / "installer" / "core.py")
     _write(root / "app" / "config.py")
-    (root / "app").mkdir(parents=True, exist_ok=True)
-    shutil.copy(REPO / "app" / "uninstall-mac.sh", root / "app" / "uninstall-mac.sh")
+    (root / "app" / "scripts").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "app" / "scripts" / "uninstall-mac.sh", root / "app" / "scripts" / "uninstall-mac.sh")
     _write(root / "runtime" / ".venv" / ".biomnikhil-ready")
     lines = [f"PORT={_free_port()}"]
     lines.extend(env_lines)
@@ -87,7 +87,7 @@ def _environment(tmp_path):
 
 def _run(tmp_path, root, answers="", extra_env=None):
     assert tmp_path in root.parents  # never a real install
-    command = ["/bin/bash", str(root / "app" / "uninstall-mac.sh"), "--uninstall"]
+    command = ["/bin/bash", str(root / "app" / "scripts" / "uninstall-mac.sh"), "--uninstall"]
     env = _environment(tmp_path)
     if extra_env:
         env.update(extra_env)
@@ -177,8 +177,8 @@ def test_anything_but_the_word_cancels(tmp_path, home, install, answer):
 def test_nothing_found_removes_nothing(tmp_path, home):
     """Started from a folder that isn't an install: the stray copy stays."""
     stray = tmp_path / "stray"
-    (stray / "app").mkdir(parents=True)
-    shutil.copy(REPO / "app" / "uninstall-mac.sh", stray / "app" / "uninstall-mac.sh")
+    (stray / "app" / "scripts").mkdir(parents=True)
+    shutil.copy(REPO / "app" / "scripts" / "uninstall-mac.sh", stray / "app" / "scripts" / "uninstall-mac.sh")
     _write(stray / "data" / "important.txt")
     result = _run(tmp_path, stray, "REMOVE\n")
     assert result.returncode == EXIT_FINISHED
@@ -332,8 +332,8 @@ def test_symlink_at_the_standard_location_is_left_alone(tmp_path, home):
     link = home / "Library" / "biomnikhil"
     link.symlink_to(elsewhere)
     stray = tmp_path / "stray"
-    (stray / "app").mkdir(parents=True)
-    shutil.copy(REPO / "app" / "uninstall-mac.sh", stray / "app" / "uninstall-mac.sh")
+    (stray / "app" / "scripts").mkdir(parents=True)
+    shutil.copy(REPO / "app" / "scripts" / "uninstall-mac.sh", stray / "app" / "scripts" / "uninstall-mac.sh")
 
     result = _run(tmp_path, stray, "REMOVE\n")
 
@@ -357,7 +357,7 @@ def test_a_broken_home_is_refused(tmp_path, install):
     env = _environment(tmp_path)
     for bad_home in ("", "relative", "/"):
         env["HOME"] = bad_home
-        command = ["/bin/bash", str(install / "app" / "uninstall-mac.sh"), "--uninstall"]
+        command = ["/bin/bash", str(install / "app" / "scripts" / "uninstall-mac.sh"), "--uninstall"]
         result = subprocess.run(command, env=env, input="REMOVE\n", capture_output=True, text=True, timeout=60)
         assert result.returncode == EXIT_REFUSED, bad_home
     assert (install / "app" / "config.py").exists()
@@ -399,7 +399,7 @@ def test_a_checkout_keeps_its_source(tmp_path, home):
     assert result.returncode == EXIT_FINISHED, result.stdout + result.stderr
     assert "git checkout" in result.stdout
     assert (checkout / "app" / "config.py").exists()
-    assert (checkout / "app" / "uninstall-mac.sh").exists()
+    assert (checkout / "app" / "scripts" / "uninstall-mac.sh").exists()
     assert (checkout / "tests" / "test_x.py").exists()
     assert (checkout / ".git").is_dir()
     assert not (checkout / "data").exists()
@@ -452,8 +452,8 @@ def test_a_git_repository_that_is_not_biomnikhil_is_left_alone(tmp_path, home):
     other_project = tmp_path / "other project"
     _write(other_project / "data" / "results.csv")
     _write(other_project / "runtime" / "keep.txt")
-    (other_project / "app").mkdir()
-    shutil.copy(REPO / "app" / "uninstall-mac.sh", other_project / "app" / "uninstall-mac.sh")
+    (other_project / "app" / "scripts").mkdir(parents=True)
+    shutil.copy(REPO / "app" / "scripts" / "uninstall-mac.sh", other_project / "app" / "scripts" / "uninstall-mac.sh")
     subprocess.run(["git", "init", "-q", str(other_project)], check=True)
 
     result = _run(tmp_path, other_project, "REMOVE\n")
@@ -588,7 +588,7 @@ def test_read_only_folders_are_removed(tmp_path, home, install):
 def test_finishes_after_deleting_its_own_folder(tmp_path, home, install):
     """Output after the deletion proves the running script survived it."""
     result = _run(tmp_path, install, "REMOVE\n")
-    assert not (install / "app" / "uninstall-mac.sh").exists()
+    assert not (install / "app" / "scripts" / "uninstall-mac.sh").exists()
     assert result.stdout.rstrip().endswith("so they stay.")
 
 
@@ -603,15 +603,15 @@ def test_the_launcher_runs_it_and_passes_on_the_answer(tmp_path, home, install):
 
 def test_launchers_are_executable_and_app_scripts_ship_with_the_install():
     assert os.access(REPO / "uninstall-mac.command", os.X_OK)
-    assert (REPO / "app" / "uninstall.ps1").exists()
-    assert (REPO / "app" / "uninstall-mac.sh").exists()
+    assert (REPO / "app" / "scripts" / "uninstall.ps1").exists()
+    assert (REPO / "app" / "scripts" / "uninstall-mac.sh").exists()
 
 
 def _make_stray(tmp_path):
     """The uninstaller in a folder that isn't an install, so only HOME is searched."""
     stray = tmp_path / "stray"
-    (stray / "app").mkdir(parents=True)
-    shutil.copy(REPO / "app" / "uninstall-mac.sh", stray / "app" / "uninstall-mac.sh")
+    (stray / "app" / "scripts").mkdir(parents=True)
+    shutil.copy(REPO / "app" / "scripts" / "uninstall-mac.sh", stray / "app" / "scripts" / "uninstall-mac.sh")
     return stray
 
 
@@ -681,7 +681,7 @@ def test_a_failed_run_keeps_what_it_takes_to_run_again(tmp_path, home, install):
         first = _run(tmp_path, install, "REMOVE\n")
         assert first.returncode == EXIT_INCOMPLETE, first.stdout
         assert "didn't create" not in first.stdout
-        assert (install / "app" / "uninstall-mac.sh").exists()
+        assert (install / "app" / "scripts" / "uninstall-mac.sh").exists()
         assert (install / "uninstall-mac.command").exists()
     finally:
         subprocess.run(["/usr/bin/chflags", "nouchg", str(locked)], check=True)
@@ -724,7 +724,7 @@ def test_the_install_the_app_shortcut_starts_is_removed(tmp_path, home, folder_n
     bundle = home / "Applications" / "biomnikhil.app" / "Contents"
     _write(bundle / "Info.plist", "edu.ucla.biomnikhil")
     _write(bundle / "MacOS" / "biomnikhil",
-           f"#!/bin/bash\nexec /bin/bash {shlex.quote(str(old / 'app' / 'run-mac.sh'))}\n")
+           f"#!/bin/bash\nexec /bin/bash {shlex.quote(str(old / 'app' / 'scripts' / 'run-mac.sh'))}\n")
 
     result = _run(tmp_path, _make_stray(tmp_path), "REMOVE\n")
 
@@ -738,7 +738,7 @@ def test_a_shortcut_to_something_else_removes_nothing_there(tmp_path, home):
     _write(other / "data" / "mine.txt")
     bundle = home / "Applications" / "biomnikhil.app" / "Contents"
     _write(bundle / "Info.plist", "edu.ucla.biomnikhil")
-    _write(bundle / "MacOS" / "biomnikhil", f"#!/bin/bash\nexec /bin/bash {other}/app/run-mac.sh\n")
+    _write(bundle / "MacOS" / "biomnikhil", f"#!/bin/bash\nexec /bin/bash {other}/app/scripts/run-mac.sh\n")
     result = _run(tmp_path, _make_stray(tmp_path), "REMOVE\n")
     assert result.returncode == EXIT_FINISHED, result.stdout + result.stderr
     assert (other / "data" / "mine.txt").exists()
@@ -761,7 +761,7 @@ def test_the_list_is_shown_again_only_after_a_lake_question(tmp_path, home, inst
 
 def test_setup_puts_the_uninstall_launcher_in_the_install(tmp_path, home):
     extracted = tmp_path / "extracted"
-    _write(extracted / "app" / "run-mac.sh", "exit 0\n")
+    _write(extracted / "app" / "scripts" / "run-mac.sh", "exit 0\n")
     shutil.copy(REPO / "setup-mac.command", extracted / "setup-mac.command")
     shutil.copy(REPO / "uninstall-mac.command", extracted / "uninstall-mac.command")
     env = _environment(tmp_path)
@@ -771,7 +771,7 @@ def test_setup_puts_the_uninstall_launcher_in_the_install(tmp_path, home):
     assert os.access(home / "Library" / "biomnikhil" / "uninstall-mac.command", os.X_OK)
 
 
-@pytest.mark.parametrize("name", ["app/uninstall-mac.sh", "app/uninstall.ps1",
+@pytest.mark.parametrize("name", ["app/scripts/uninstall-mac.sh", "app/scripts/uninstall.ps1",
                                   "uninstall-mac.command", "uninstall-windows.cmd"])
 def test_the_uninstallers_are_not_left_out_of_the_release_zip(name):
     attribute = subprocess.run(["git", "-C", str(REPO), "check-attr", "export-ignore", "--", name],
@@ -781,7 +781,7 @@ def test_the_uninstallers_are_not_left_out_of_the_release_zip(name):
 
 def _run_script(tmp_path, root, answers, arguments):
     assert tmp_path in root.parents  # never a real install
-    command = ["/bin/bash", str(root / "app" / "uninstall-mac.sh"), *arguments]
+    command = ["/bin/bash", str(root / "app" / "scripts" / "uninstall-mac.sh"), *arguments]
     return subprocess.run(command, env=_environment(tmp_path), input=answers, cwd=tmp_path,
                           capture_output=True, text=True, timeout=120)
 
@@ -789,8 +789,8 @@ def _run_script(tmp_path, root, answers, arguments):
 def _tools(tmp_path):
     """The uninstaller in a folder that isn't an install, so only the search finds things."""
     tools = tmp_path / "tools"
-    (tools / "app").mkdir(parents=True, exist_ok=True)
-    shutil.copy(REPO / "app" / "uninstall-mac.sh", tools / "app" / "uninstall-mac.sh")
+    (tools / "app" / "scripts").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "app" / "scripts" / "uninstall-mac.sh", tools / "app" / "scripts" / "uninstall-mac.sh")
     return tools
 
 
@@ -801,7 +801,7 @@ def _cleanup(tmp_path, answers=""):
 def _write_app_shortcut(home, root):
     bundle = home / "Applications" / "biomnikhil.app"
     _write(bundle / "Contents" / "Info.plist", "<string>edu.ucla.biomnikhil</string>")
-    _write(bundle / "Contents" / "MacOS" / "biomnikhil", f"#!/bin/bash\nexec /bin/bash '{root}/app/run-mac.sh'\n")
+    _write(bundle / "Contents" / "MacOS" / "biomnikhil", f"#!/bin/bash\nexec /bin/bash '{root}/app/scripts/run-mac.sh'\n")
     return bundle
 
 
@@ -1004,7 +1004,7 @@ def test_cleanup_offers_downloaded_installers_only(tmp_path, home):
 
 def test_cleanup_warns_about_a_shortcut_then_offers_to_remove_it(tmp_path, home):
     stray = _make_install(home / "Desktop" / "old")
-    _write(stray / "app" / "run-mac.sh")
+    _write(stray / "app" / "scripts" / "run-mac.sh")
     bundle = _write_app_shortcut(home, stray)
     result = _cleanup(tmp_path, "y\ny\n")
     assert result.returncode == EXIT_FINISHED, result.stdout + result.stderr
@@ -1014,7 +1014,7 @@ def test_cleanup_warns_about_a_shortcut_then_offers_to_remove_it(tmp_path, home)
 
 
 def test_cleanup_leaves_a_shortcut_to_a_folder_that_exists(tmp_path, home, install):
-    _write(install / "app" / "run-mac.sh")
+    _write(install / "app" / "scripts" / "run-mac.sh")
     bundle = _write_app_shortcut(home, install)
     result = _cleanup(tmp_path, "y\n" * 5)
     assert result.returncode == EXIT_FINISHED, result.stdout + result.stderr

@@ -1,4 +1,4 @@
-"""biomnikhil installer. The launch scripts (app/run-mac.sh, app/run.ps1) run
+"""biomnikhil installer. The launch scripts (app/scripts/run-mac.sh, app/scripts/run.ps1) run
 it with a small Python environment that has pywebview:
 
     python app/installer [--console]
@@ -85,7 +85,7 @@ def main():
                 import subprocess
                 subprocess.run(["osascript", "-e", 'display alert "The biomnikhil setup window couldn\'t open." '
                                 'message "Open Terminal, go to the biomnikhil folder and run: '
-                                'BIOMNIKHIL_NO_DIALOGS=1 bash app/run-mac.sh" as critical'], capture_output=True)
+                                'BIOMNIKHIL_NO_DIALOGS=1 bash app/scripts/run-mac.sh" as critical'], capture_output=True)
             return STOPPED
         print(f"The install window couldn't open ({e}), so setup continues here.")
         return console(interactive=True)

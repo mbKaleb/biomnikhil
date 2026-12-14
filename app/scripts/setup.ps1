@@ -7,11 +7,11 @@
 # without asking. Everything is logged to setup.log in the install folder.
 
 param(
-    [switch]$Reinstall  # passed on to run.ps1
+    [switch]$Reinstall  # passed on to app\scripts\run.ps1
 )
 
 $ErrorActionPreference = "Stop"
-$Source = Split-Path -Parent $PSScriptRoot
+$Source = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $DefaultTarget = Join-Path $env:LOCALAPPDATA "biomnikhil"
 # Where the next setup and the uninstaller find the install.
 $SavedLocation = Join-Path $env:LOCALAPPDATA "biomnikhil-location.txt"
@@ -294,7 +294,7 @@ try {
         Copy-App
         Save-Location
     }
-    & (Join-Path $Target "app\run.ps1") @PSBoundParameters
+    & (Join-Path $Target "app\scripts\run.ps1") @PSBoundParameters
     $code = $LASTEXITCODE
     if ($null -eq $code) { $code = 0 }
     if ($code -ne 0) { Show-Failure "Setup stopped before biomnikhil could open (exit code $code)." }

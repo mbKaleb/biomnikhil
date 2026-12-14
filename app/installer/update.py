@@ -1,5 +1,5 @@
 """Self-update for release installs, run by the launch scripts before the app
-starts (app/run-mac.sh, app/run.ps1):
+starts (app/scripts/run-mac.sh, app/scripts/run.ps1):
 
     python app/installer/update.py
 

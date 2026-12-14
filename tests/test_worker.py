@@ -20,9 +20,17 @@ sys.path.insert(0, {root!r})
 from app.services import biomni_runner, worker
 
 
+class App:
+    def stream(self, inputs, *args, **kwargs):
+        yield inputs
+
+
 class Agent:
     llm = object()
     module2api = {{"module": [{{"name": "tool_a"}}]}}
+
+    def __init__(self):
+        self.app = App()
 
     def go_stream(self, prompt):
         biomni_runner._record_usage({{"input_tokens": 100, "output_tokens": 10}})
@@ -45,6 +53,14 @@ class Agent:
             os._exit(3)
         elif prompt.startswith("fail"):
             raise RuntimeError("boom")
+        elif prompt.startswith("replay"):
+            from langchain_core.messages import AIMessage, HumanMessage
+            final = None
+            for state in self.app.stream({{"messages": [HumanMessage(content=prompt)]}}):
+                final = state
+            final["messages"].append(AIMessage(content="<solution>replayed</solution>"))
+            self._conversation_state = final
+            yield {{"output": "<solution>replayed</solution>"}}
         else:
             yield {{"output": "<execute>print(1)</execute>"}}
             yield {{"output": "<solution>done " + str(os.getpid()) + "</solution>"}}
@@ -117,6 +133,22 @@ def test_steps_answer_and_usage_come_back(worker_command):
     assert worker_client.state == {"built": True, "tools": ["tool_a"]}
 
 
+def test_a_saved_transcript_goes_to_the_worker_and_the_new_one_comes_back(worker_command):
+    task = registry.create("replay", chat_id=None)
+    registry.mark_running(task.id)
+    agent = worker_client.RemoteAgent("main", None)
+    history = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "<solution>a1</solution>"}]
+    transcript = []
+    answer = biomni_runner._drive_agent(
+        agent, "replay q2", task.id, None, [], "high", history=history, transcript=transcript,
+    )
+    assert answer == "replayed"
+    assert transcript == history + [
+        {"role": "user", "content": "replay q2"},
+        {"role": "assistant", "content": "<solution>replayed</solution>"},
+    ]
+
+
 def test_a_note_from_the_worker_lands_in_the_trace(worker_command):
     chat_id = chat_store.create_chat("worker")["id"]
     task_id, answer = _drive("note", chat_id)
@@ -147,7 +179,7 @@ def test_a_question_reaches_the_user_and_the_answer_reaches_the_agent(worker_com
     task_id = _wait_for(seen, lambda id: registry.get(id)["question"])
     assert task_id, "the question never reached the app"
     assert registry.get(task_id)["question"] == "which gene?"
-    assert registry.answer(task_id, "TP53")
+    assert biomni_runner.answer_question(task_id, "TP53")
     thread.join(30)
     assert result["answer"] == "the gene is TP53"
     roles = [m["role"] for m in chat_store.get_chat(chat_id)["messages"]]

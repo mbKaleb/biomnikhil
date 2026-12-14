@@ -299,25 +299,25 @@ def test_helper_environment_drops_what_the_server_was_given(monkeypatch):
 # ---- the helper scripts -------------------------------------------------------
 
 def test_mac_helpers_are_executable():
-    assert os.access(REPO / "app" / "maintenance-mac.sh", os.X_OK)
-    assert os.access(REPO / "app" / "cleanup-mac.command", os.X_OK)
+    assert os.access(REPO / "app" / "scripts" / "maintenance-mac.sh", os.X_OK)
+    assert os.access(REPO / "app" / "scripts" / "cleanup-mac.command", os.X_OK)
 
 
 def test_uninstallers_do_not_count_the_helpers_as_the_app():
-    assert "*maintenance-mac*|*cleanup-mac.command*" in (REPO / "app" / "uninstall-mac.sh").read_text()
-    assert "maintenance\\.ps1" in (REPO / "app" / "uninstall.ps1").read_text()
+    assert "*maintenance-mac*|*cleanup-mac.command*" in (REPO / "app" / "scripts" / "uninstall-mac.sh").read_text()
+    assert "maintenance\\.ps1" in (REPO / "app" / "scripts" / "uninstall.ps1").read_text()
 
 
 @needs_mac
 @pytest.mark.parametrize("script", ["maintenance-mac.sh", "cleanup-mac.command"])
 def test_mac_helpers_parse(script):
-    subprocess.run(["/bin/bash", "-n", str(REPO / "app" / script)], check=True)
+    subprocess.run(["/bin/bash", "-n", str(REPO / "app" / "scripts" / script)], check=True)
 
 
 @needs_mac
 def test_mac_helper_refuses_an_unknown_action(tmp_path):
     result = subprocess.run(
-        ["/bin/bash", str(REPO / "app" / "maintenance-mac.sh"), "uninstall"],
+        ["/bin/bash", str(REPO / "app" / "scripts" / "maintenance-mac.sh"), "uninstall"],
         capture_output=True, text=True, env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
     )
     assert result.returncode == 1
@@ -328,7 +328,7 @@ def test_mac_helper_refuses_an_unknown_action(tmp_path):
 def test_windows_helper_parses():
     script = (
         "$errors = $null; "
-        f"[void][System.Management.Automation.Language.Parser]::ParseFile('{REPO / 'app' / 'maintenance.ps1'}', "
+        f"[void][System.Management.Automation.Language.Parser]::ParseFile('{REPO / 'app' / 'scripts' / 'maintenance.ps1'}', "
         "[ref]$null, [ref]$errors); "
         "if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Host $_ }; exit 1 }"
     )
@@ -340,7 +340,7 @@ def test_windows_helper_parses():
 def test_windows_helper_refuses_an_unknown_action():
     result = subprocess.run(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-         "-File", str(REPO / "app" / "maintenance.ps1"), "-Action", "uninstall"],
+         "-File", str(REPO / "app" / "scripts" / "maintenance.ps1"), "-Action", "uninstall"],
         capture_output=True, text=True,
     )
     assert result.returncode != 0

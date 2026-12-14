@@ -154,7 +154,7 @@ def _scan(text: str, where: str | None):
 
 def collect(messages: list[dict]) -> list[dict]:
     """Every source in a chat's messages (chat_store.get_chat's, in order):
-    [{id, kind, label, url, in_answer, uses: [{where, excerpt, prompt, ts}]}],
+    [{id, kind, label, url, in_answer, uses: [{where, excerpt, prompt, ts, address}]}],
     those cited in an answer first, then by first appearance. The user's own
     messages are only the context for what follows, never citations."""
     citations: dict[str, dict] = {}
@@ -173,6 +173,70 @@ def collect(messages: list[dict]) -> list[dict]:
             same = any(u["where"] == _WHERE[where] and u["prompt"] == prompt for u in entry["uses"])
             if not same and len(entry["uses"]) < _MAX_USES:
                 entry["uses"].append(
-                    {"where": _WHERE[where], "excerpt": excerpt, "prompt": prompt, "ts": message.get("created")}
+                    {"where": _WHERE[where], "excerpt": excerpt, "prompt": prompt,
+                     "ts": message.get("created"), "address": message.get("address")}
                 )
     return sorted(citations.values(), key=lambda c: not c["in_answer"])  # stable: keeps first-seen order
+
+
+# ---- paper titles -----------------------------------------------------------
+
+_TITLE_TIMEOUT = 8
+_MAX_TITLE_LOOKUPS = 40  # per request, so a chat with hundreds can't stall it
+_titles: dict[str, str | None] = {}  # citation id -> title (None: looked up, none found)
+_ARXIV_TITLE_RE = re.compile(r"<entry>.*?<title>(.*?)</title>", re.DOTALL)
+
+
+def _lookup_title(citation_id: str) -> str | None:
+    import requests
+
+    kind, _, value = citation_id.partition(":")
+    if kind == "pmid":
+        r = requests.get(
+            "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+            params={"db": "pubmed", "id": value, "retmode": "json"}, timeout=_TITLE_TIMEOUT,
+        )
+        r.raise_for_status()
+        return r.json().get("result", {}).get(value, {}).get("title")
+    if kind == "pmc":
+        r = requests.get(
+            "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+            params={"db": "pmc", "id": value.removeprefix("PMC"), "retmode": "json"}, timeout=_TITLE_TIMEOUT,
+        )
+        r.raise_for_status()
+        return r.json().get("result", {}).get(value.removeprefix("PMC"), {}).get("title")
+    if kind == "doi":
+        r = requests.get(f"https://api.crossref.org/works/{value}", timeout=_TITLE_TIMEOUT)
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        titles = r.json().get("message", {}).get("title") or []
+        return titles[0] if titles else None
+    if kind == "arxiv":
+        r = requests.get("https://export.arxiv.org/api/query", params={"id_list": value}, timeout=_TITLE_TIMEOUT)
+        r.raise_for_status()
+        m = _ARXIV_TITLE_RE.search(r.text)
+        return m[1] if m else None
+    return None
+
+
+def titles(citation_ids: list[str]) -> dict[str, str]:
+    """Paper titles for the given citation ids, looked up online once each and
+    kept for the session. Ids with no title (web pages, failed lookups) are left out."""
+    found = {}
+    lookups = 0
+    for citation_id in citation_ids:
+        if citation_id not in _titles:
+            if lookups >= _MAX_TITLE_LOOKUPS:
+                continue
+            lookups += 1
+            try:
+                title = _lookup_title(citation_id)
+            except Exception:
+                continue  # offline or rate-limited: try again next time
+            if title:
+                title = " ".join(re.sub(r"<[^>]+>", "", title).split()).rstrip(".")
+            _titles[citation_id] = title or None
+        if _titles[citation_id]:
+            found[citation_id] = _titles[citation_id]
+    return found

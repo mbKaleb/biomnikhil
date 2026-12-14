@@ -1,0 +1,60 @@
+# Hosts the agent worker may reach when BIOMNI_NETWORK=allowlist (see
+# services/sandbox.py). One per line; "*.example.org" covers every host
+# under example.org but not example.org itself. The Bedrock endpoint and the
+# data lake bucket are always allowed and needn't be listed. Read when the
+# app starts.
+#
+# Built from the hosts biomni 0.0.8's tools call. Left out on purpose:
+# github.com and huggingface.co (code and models to run, and a place to push
+# to), Google search and Scholar (they fetch arbitrary pages), and FTP, which
+# the proxy doesn't carry.
+
+# ---- packages the agent may pip install (see allowed_packages.txt) ----
+pypi.org
+files.pythonhosted.org
+
+# ---- literature ----
+eutils.ncbi.nlm.nih.gov
+export.arxiv.org
+api.biorxiv.org
+www.biorxiv.org
+doi.org
+
+# ---- NCBI, EBI, Ensembl ----
+pubchem.ncbi.nlm.nih.gov
+www.ebi.ac.uk
+alphafold.ebi.ac.uk
+rest.ensembl.org
+www.ensembl.org
+
+# ---- proteins and structures ----
+rest.uniprot.org
+data.rcsb.org
+search.rcsb.org
+files.rcsb.org
+string-db.org
+version-12-0.string-db.org
+
+# ---- pathways, genes, variants ----
+rest.kegg.jp
+reactome.org
+mygene.info
+api.genome.ucsc.edu
+gnomad.broadinstitute.org
+gtexportal.org
+www.encodeproject.org
+regulomedb.org
+screen-beta-api.wenglab.org
+remap.univ-amu.fr
+jaspar.genereg.net
+jaspar.elixir.no
+api.monarchinitiative.org
+api.platform.opentargets.org
+api.genetics.opentargets.org
+www.cbioportal.org
+
+# ---- drugs and clinical ----
+api.fda.gov
+dailymed.nlm.nih.gov
+clinicaltrials.gov
+www.guidetopharmacology.org

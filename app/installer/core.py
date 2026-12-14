@@ -456,7 +456,7 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 def _mac_app():
-    """~/Applications/biomnikhil.app runs app/run-mac.sh without Terminal; a
+    """~/Applications/biomnikhil.app runs app/scripts/run-mac.sh without Terminal; a
     Desktop alias points at it. Built here rather than downloaded, so macOS
     doesn't quarantine it and it opens without an "Open Anyway" step."""
     import shlex
@@ -468,7 +468,7 @@ def _mac_app():
                     app / "Contents" / "Resources" / "biomnikhil.icns")
     (app / "Contents" / "Info.plist").write_text(INFO_PLIST)
     exe = app / "Contents" / "MacOS" / "biomnikhil"
-    exe.write_text(f"#!/bin/bash\nexec /bin/bash {shlex.quote(str(APP / 'run-mac.sh'))}\n")
+    exe.write_text(f"#!/bin/bash\nexec /bin/bash {shlex.quote(str(APP / 'scripts' / 'run-mac.sh'))}\n")
     exe.chmod(0o755)
     # Desktop alias, unless something real already has that name.
     alias = Path.home() / "Desktop" / "biomnikhil.app"
@@ -479,7 +479,7 @@ def _mac_app():
     # looks for the marker line before it deletes this.
     uninstall = Path.home() / "Applications" / "Uninstall biomnikhil.command"
     uninstall.write_text("#!/bin/bash\n# biomnikhil uninstaller shortcut\n"
-                         f"/bin/bash {shlex.quote(str(APP / 'uninstall-mac.sh'))}\n")
+                         f"/bin/bash {shlex.quote(str(APP / 'scripts' / 'uninstall-mac.sh'))}\n")
     uninstall.chmod(0o755)
     # Shows the icon right away instead of after Finder's next refresh.
     subprocess.run(["/System/Library/Frameworks/CoreServices.framework/Frameworks/"
@@ -487,7 +487,7 @@ def _mac_app():
 
 
 def _windows_shortcuts():
-    """Desktop and Start menu shortcuts that run app\\run.ps1 in a hidden
+    """Desktop and Start menu shortcuts that run app\\scripts\\run.ps1 in a hidden
     PowerShell, and a Start menu entry for the uninstaller, through the
     WScript.Shell object every Windows has."""
     def ps_quote(s):
@@ -498,7 +498,7 @@ $shell = New-Object -ComObject WScript.Shell
 foreach ($dir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {{
     $lnk = $shell.CreateShortcut((Join-Path $dir 'biomnikhil.lnk'))
     $lnk.TargetPath = 'powershell.exe'
-    $lnk.Arguments = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + {ps_quote(APP / 'run.ps1')} + '"'
+    $lnk.Arguments = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + {ps_quote(APP / 'scripts' / 'run.ps1')} + '"'
     $lnk.WindowStyle = 7  # minimized: no console flash before -WindowStyle Hidden applies
     $lnk.WorkingDirectory = {ps_quote(ROOT)}
     $lnk.IconLocation = {ps_quote(APP / 'static' / 'icons' / 'biomnikhil.ico')}
@@ -508,7 +508,7 @@ foreach ($dir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFo
 # Starts outside the install folder, because a window's current folder can't be deleted.
 $lnk = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Uninstall biomnikhil.lnk'))
 $lnk.TargetPath = 'powershell.exe'
-$lnk.Arguments = '-NoProfile -ExecutionPolicy Bypass -NoExit -File "' + {ps_quote(APP / 'uninstall.ps1')} + '"'
+$lnk.Arguments = '-NoProfile -ExecutionPolicy Bypass -NoExit -File "' + {ps_quote(APP / 'scripts' / 'uninstall.ps1')} + '"'
 $lnk.WorkingDirectory = '%TEMP%'
 $lnk.Description = 'Remove biomnikhil'
 $lnk.Save()
