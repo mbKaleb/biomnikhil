@@ -1,2 +1,2 @@
-# Test-only packages, on top of app/requirements.lock (see .github/workflows/test.yml).
+# Test-only packages, on top of app/requirements.lock (see the README's Development section).
 pytest==9.2.0

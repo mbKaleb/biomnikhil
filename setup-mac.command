@@ -8,7 +8,7 @@
 # checkout, or a folder that is already installed, runs where it is. A finished
 # install stays where it is, so running a newer zip doesn't ask again.
 # BIOMNIKHIL_INSTALL_DIR=/some/folder installs in that folder without asking.
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 SOURCE="$(pwd -P)"
 PHYSICAL_HOME="$(cd -P -- "$HOME" && pwd -P)"
 DEFAULT_TARGET="$HOME/Library/biomnikhil"
@@ -247,7 +247,7 @@ if [ ! -d .git ] && [ ! -f runtime/.venv/.biomnikhil-ready ] && [ "$SOURCE" != "
     fi
     mkdir -p "$(dirname -- "$SAVED_LOCATION")"
     printf '%s\n' "$TARGET" >"$SAVED_LOCATION" 2>/dev/null || echo "Couldn't save where biomnikhil is installed."
-    cd "$TARGET"
+    cd "$TARGET" || exit 1
   fi
 fi
 if [ -n "${BIOMNIKHIL_NO_DIALOGS:-}" ] || [ ! -x /usr/bin/perl ]; then

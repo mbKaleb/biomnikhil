@@ -74,7 +74,7 @@ app_port() {  # the port in data/.env, else 8000
 }
 
 app_running() {  # biomnikhil answers on its port
-  curl -s --max-time 2 "http://localhost:$(app_port)/ping" | grep -q biomnikhil
+  [[ "$(curl -s --max-time 2 "http://localhost:$(app_port)/ping")" == *biomnikhil* ]]
 }
 
 # While biomnikhil is running (another window is open), its server keeps the
@@ -153,7 +153,7 @@ echo
 echo "biomnikhil is running at $URL"
 echo "Keep this window open while you use it; closing it stops the app."
 ( for _ in $(seq 1 90); do
-    if curl -s --max-time 2 "$URL/ping" | grep -q biomnikhil; then open "$URL"; break; fi
+    if [[ "$(curl -s --max-time 2 "$URL/ping")" == *biomnikhil* ]]; then open "$URL"; break; fi
     sleep 1
   done ) &
 # The agent can pip-install packages mid-run; activating puts the venv's pip

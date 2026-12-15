@@ -87,11 +87,9 @@ Clone the repo and run the same launcher. Git checkouts skip self-update, so
 use git to pull. Settings live in `data/.env` (template: `app/.env.example`).
 
 ```bash
-uv venv .venv && uv pip install --python .venv -r app/requirements.lock -r tests/requirements.txt
+uv venv --managed-python --python 3.12 .venv && uv pip install --python .venv -r app/requirements.lock -r tests/requirements.txt
 .venv/bin/python -m pytest tests
 ```
-
-CI runs the tests on macOS and Windows for every push to `main` and every PR.
 
 After editing `app/requirements.txt` or `app/installer/requirements.txt`,
 regenerate the lock files:
@@ -120,24 +118,30 @@ app/
   auth.py, providers.py     Cognito sign-in, Bedrock models
   templates/, static/       the UI
 tests/                      pytest suite (not shipped)
-.github/                    this README and CI (not shipped)
+.github/                    this README (not shipped)
 ```
 
 ## Releasing
 
-Releases are tags on `main`, and the workflow runs the tests first.
+Releases are tested, built, signed and uploaded from your machine (nothing
+runs on GitHub). From a clean, pushed checkout of `main`:
 
 ```bash
-git tag v0.2.0-rc1 && git push origin v0.2.0-rc1   # test build (pre-release)
-git tag v0.2.0 && git push origin v0.2.0           # real release
+dev/ship.sh v0.2.0-rc1   # test build (pre-release)
+dev/ship.sh v0.2.0       # real release
 ```
 
+It runs the tests in `.venv`, stops if any fail, then tags the commit, pushes
+the tag and publishes the release with `gh`. `dev/` is gitignored, so the script
+lives only on the release machine.
 Installs ignore pre-releases unless **Beta releases** is on.
 
-Releases are signed with the `RELEASE_SIGNING_KEY` repo secret (an Ed25519 key
-in PEM form), and installs only accept updates matching `PUBLIC_KEY` in
-`app/installer/update.py`. Back that key up: if it's lost, installs can't
-update until they're reinstalled from a zip with a new `PUBLIC_KEY`.
+Releases are signed with the Ed25519 key in
+`~/.config/biomnikhil/release-signing-key.pem` (PEM form; set
+`RELEASE_SIGNING_KEY_FILE` to use another path), and installs only accept
+updates matching `PUBLIC_KEY` in `app/installer/update.py`. Back that key up:
+if it's lost, installs can't update until they're reinstalled from a zip with a
+new `PUBLIC_KEY`.
 
 ## Known limits
 

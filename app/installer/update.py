@@ -45,8 +45,9 @@ RELEASE_LIST = "https://api.github.com/repos/mbKaleb/biomnikhil/releases?per_pag
 TAGGED_RELEASES = "https://github.com/mbKaleb/biomnikhil/releases/download"
 
 # Ed25519 public key that signs releases (raw 32 bytes, hex). The private key
-# is the RELEASE_SIGNING_KEY secret of the GitHub repo. To rotate it, ship a
-# release signed with the old key whose PUBLIC_KEY is the new one.
+# is ~/.config/biomnikhil/release-signing-key.pem on the machine that runs
+# dev/ship.sh. To rotate it, ship a release signed with the old key whose
+# PUBLIC_KEY is the new one.
 PUBLIC_KEY = bytes.fromhex("ad02842f480aac0662ec7800c4fa7aa3ee09dc4ce989246a8c508debd1148d22")
 
 UPDATED, UP_TO_DATE, NOT_UPDATED = 0, 2, 1

@@ -1,5 +1,5 @@
 """app/scripts/uninstall.ps1, run for real on fake trees under temporary profile folders.
-Needs Windows, so it runs in the Windows CI job and skips elsewhere. The file
+Needs Windows, so it skips elsewhere. The file
 checks at the end run everywhere."""
 import json
 import os
